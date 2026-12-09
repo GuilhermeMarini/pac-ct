@@ -495,22 +495,29 @@ class GlvDiagram:
         })
         return d
 
+    def page_bits(self, page: str) -> set:
+        """The bits the open PAGE reads: what it draws, plus the bits that
+        DRIVE its connectors.
+
+        The emitting end of a connector may be on one page and the drive on
+        another (measured: 9 networks of the corpus cross pages), and then
+        nothing on this page asks for those bits -- the connector would stay
+        indeterminate forever. It costs <=10 bits per connector (median 10,
+        maximum 10 in the corpus), and they are ALREADY in `all_wanted_bits`,
+        so the MMS map covers them: what was missing was the per-page filter
+        narrowing them back down.
+        """
+        wanted = set(self.bits_per_page.get(page, ()))
+        for net in connectors_on_page(self.connectors, page).values():
+            wanted |= set(net.bits)
+        return wanted
+
     def values(self, page: str) -> dict:
         """Snapshot filtered by the open page (was the handler's /values)."""
         snap = self.state.snapshot()
         if page and page in self.bits_per_page:
-            wanted = set(self.bits_per_page[page])
-            # The bits that DRIVE this page's connectors. The emitting end
-            # may be on one page and the drive on another (measured: 9
-            # networks of the corpus cross pages), and then nothing on this
-            # page asks for those bits -- the connector would stay
-            # indeterminate forever. It costs <=10 bits per connector (median
-            # 10, maximum 10 in the corpus), and they are ALREADY in
-            # `all_wanted_bits`, so the MMS map covers them: what was missing
-            # was the per-page filter narrowing them back down.
+            wanted = self.page_bits(page)
             page_nets = connectors_on_page(self.connectors, page)
-            for net in page_nets.values():
-                wanted |= set(net.bits)
             # TAR mode (3xx): tells the poll what is worth reading. With two
             # diagrams on the same relay, the link publishes their UNION.
             link = self.link
@@ -585,6 +592,33 @@ class GlvDiagram:
         snap["status"] = self.status
         snap["connected"] = self.connected
         return snap
+
+    def _transport(self):
+        link = self.link
+        return getattr(link, "transport", None) if link is not None else None
+
+    def address_choices(self, page: str) -> dict:
+        """The open page's bits the relay serves at more than one address.
+
+        Per PAGE, like the coverage and unlike `unreachable`: the user is
+        looking at a bit on screen that reads wrong, and the answer is among
+        the ones drawn there. `available: False` when there is no way to know
+        -- disconnected, telnet, no map yet -- for the same reason
+        `unreachable` says so instead of answering an empty list.
+        """
+        transport = self._transport()
+        out = (transport.address_choices(self.page_bits(page))
+               if transport is not None and page in self.bits_per_page
+               else None)
+        if out is None:
+            return {"available": False, "bits": [], "ied": "",
+                    "scan_mode": self.scan_mode}
+        return {"available": True, "scan_mode": self.scan_mode, **out}
+
+    def choose_address(self, bit: str, ref: str | None) -> bool:
+        transport = self._transport()
+        return bool(transport is not None
+                    and transport.choose_address(bit, ref))
 
     def unreachable(self) -> dict:
         """The variables of the WHOLE DRAWING this connection cannot reach.

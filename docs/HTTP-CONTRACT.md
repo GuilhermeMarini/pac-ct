@@ -20,7 +20,7 @@ test can read:
 | | |
 |---|---|
 | `docs/HTTP-CONTRACT.md` | this file — the reasoning, the parameters, the oddities |
-| `tests/declared_routes.py` | the same 88 routes as data |
+| `tests/declared_routes.py` | the same 90 routes as data |
 | `tests/test_http_contract.py` | asserts the tree and the declaration agree **in both directions** |
 
 A route added to a handler and not declared fails the suite. A route deleted
@@ -41,7 +41,7 @@ and no more, and a declaration nobody verifies is worse than no declaration.
 ## The shape of the API
 
 - **Two verbs.** `GET` and `POST`. There is no `do_PUT` or `do_DELETE` anywhere
-  in the tree, and 83 routes are spelled with the two. `POST /remove` deletes a
+  in the tree, and 85 routes are spelled with the two. `POST /remove` deletes a
   file; `POST /diagrams/close` closes a tab.
 - **JSON in, JSON out**, with the exceptions named below: the screens are HTML,
   the downloads are bytes, one route is Server-Sent Events, and every
@@ -209,11 +209,12 @@ Mounted at `/files` — 4 routes.
 
 ### `glv` — Visualizador de Lógica
 
-Mounted at `/glv` — 26 routes.
+Mounted at `/glv` — 28 routes.
 
 | Method | Path | What it does |
 |---|---|---|
 | GET | `/` | The dashboard shell. 302s to /novo when the visitor has no open tabs. |
+| GET | `/addresses` | ?d=&page= -- the open page's bits the relay serves at more than one MMS address, with each candidate's reading. |
 | GET | `/debug/analogs` | ?d= -- the only route with a path SEGMENT, and the only one named debug. |
 | GET | `/diagrams` | The open tabs. Same payload the shell boots with. |
 | GET | `/events` | ?d=&page= -- Server-Sent Events. Held open, no Content-Length, ends when the connection does. |
@@ -228,6 +229,7 @@ Mounted at `/glv` — 26 routes.
 | GET | `/unreachable.txt` | ?d= -- the same, as a text report. The only route whose path carries an extension. |
 | GET | `/values` | ?d=&page= -- live values. Emitted through _send, not _send_json, so it is JSON that the JSON scan does not see. |
 | GET | `/vb-source` | ?d= -- where each VB in the diagram comes from in the SCD. |
+| POST | `/addresses` | ?d=&page= {bit, ref} -- read a bit at another of its addresses; ref null restores the default. 409 when ref is not one of them. |
 | POST | `/connect` | ?d= -- connect to the relay. 202 with a job handle; the only 202 in the application. |
 | POST | `/diagrams` | Open one diagram as a tab. Same path as the GET, different method, different meaning. |
 | POST | `/diagrams/activate` | ?d= -- make a tab active. Returns {active} and nothing else. |
@@ -239,6 +241,27 @@ Mounted at `/glv` — 26 routes.
 | POST | `/note` | ?d= -- write a note. Refuses a body over NOTE_MAX_BYTES. |
 | POST | `/period` | ?d= {interval_ms} -- polling cadence. |
 | POST | `/select-rdb` | {sha256} -- point the tool at an RDB already in the project. |
+
+**`/addresses`, both methods, answer the same body:**
+
+```json
+{"available": true, "scan_mode": "mms", "ied": "QCD1_TFE_UPC1",
+ "bits": [{"bit": "RB01", "chosen": "<LD>/RBGGIO1$ST$SPCSO01$stVal",
+           "default": "<LD>/RBGGIO1$ST$SPCSO01$stVal", "user_choice": false,
+           "mixed_types": true, "diverge": false,
+           "candidates": [{"ref": "...", "ld": "...", "item": "...",
+                           "btype": "BOOLEAN", "value": false, "reading": 0}]}]}
+```
+
+`available: false` (with `bits: []`) when nothing can be said — disconnected, a
+telnet diagram, no map yet — never an empty list that would read as "no bit here
+has two addresses". `value` is what the relay answered at that address, and
+`reading` the bit painted from it; both are `null` until the alternatives have
+been read once, because they are only read while somebody asks (each `GET`
+extends that by five seconds). `POST` answers `400` for a body without `bit`,
+and `409` when `ref` is not one of the bit's served addresses or there is no
+live map to change: the same request would succeed against the state the
+screen believes it is showing.
 
 ### `vb_updater` — VB Updater
 
@@ -430,9 +453,9 @@ the library.
 
 ## What is tested, and what is not
 
-**Every one of the 83 tool routes is now executed by the suite**, measured by
+**Every one of the 85 tool routes is now executed by the suite**, measured by
 tracing the handler files during a full run rather than by grepping the tests
-for paths — 80 of 80 branch bodies (three branches serve two routes each). The
+for paths — 82 of 82 branch bodies (three branches serve two routes each). The
 five infrastructure routes have 31 tests of their own.
 
 Two harnesses, and the difference between them is itself part of the contract:

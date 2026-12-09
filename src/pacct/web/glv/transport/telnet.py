@@ -241,6 +241,14 @@ class TelnetTransport:
         badge instead of showing a number."""
         return None
 
+    def address_choices(self, bits):
+        """Telnet asks the relay for a bit BY NAME (`TAR`, the Fast Meter
+        DNA): there is one way to read it and nothing to choose."""
+        return None
+
+    def choose_address(self, bit: str, ref: str | None) -> bool:
+        return False
+
     # -- descoberta ---------------------------------------------------------
 
     def _setup_ascii_reader(self, job=None) -> None:

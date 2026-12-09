@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from py61850.scl import ExtRef, Ied, SclDocument
-from sellib.scl.read import sel_goose_rx_status, sel_short_addresses
+from sellib.scl.read import sel_address_candidates, sel_goose_rx_status
 
 _logger = logging.getLogger(__name__)
 
@@ -201,13 +201,21 @@ def _sources(doc: SclDocument, ied: Ied, ied_name: str) -> dict:
     """`{VBnnn: VbSource}` for one IED, joined against every publisher's sAddr."""
     health = _quality_vbs(doc, ied_name)
     # `{publisher: {(ld, ln, do, da): BIT}}`, the reverse of what
-    # `sel_short_addresses` hands over. Built once for the whole SCD: an IED
-    # subscribes to a handful of publishers and each lookup is a dict hit.
+    # `sel_address_candidates` hands over. Built once for the whole SCD: an
+    # IED subscribes to a handful of publishers and each lookup is a dict hit.
+    #
+    # EVERY address of a bit, not only the one a viewer would poll: an
+    # ExtRef subscribes to whichever attribute the engineer dragged into the
+    # dataset, and a remote bit lives on `RBGGIO`, `PRBGGIO` and sometimes a
+    # `DPCGGIO` at once. Indexing only the best-ranked one left the other
+    # two answering "no bit" for a subscription that names one.
     bit_at: dict = {}
-    for publisher, bits in sel_short_addresses(doc).items():
+    for publisher, bits in sel_address_candidates(doc).items():
         table = bit_at.setdefault(publisher, {})
-        for bit, point in bits.items():
-            table.setdefault((point.ld_inst, point.ln, point.do, point.da), bit)
+        for bit, points in bits.items():
+            for point in points:
+                table.setdefault((point.ld_inst, point.ln, point.do, point.da),
+                                 bit)
 
     out: dict = {}
     for ext in ied.ext_refs():
