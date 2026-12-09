@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from olefile.olefile import OleFileError
 from py61850.scl import SclDocument
+from sellib import grx as grx_loader
 from sellib import rdb as rdb_loader
 
 from pacct.library import model as library
@@ -144,7 +145,7 @@ def build_files_handler(logger: logging.Logger, sessions) -> type:
             filename = unquote(self.headers.get("X-Filename") or "")
             kind = library.kind_for(filename)
             if kind is None:
-                msg = "Tipo não reconhecido — envie .rdb, .scd ou .xml."
+                msg = "Tipo não reconhecido — envie .rdb, .grx, .scd ou .xml."
                 job.fail(msg)
                 self._send_json(400, {"ok": False, "error": msg})
                 return
@@ -165,6 +166,8 @@ def build_files_handler(logger: logging.Logger, sessions) -> type:
             job.stage("Recebendo arquivo", 0)
             if kind == library.KIND_RDB:
                 built = self._build_rdb_entry(filename, length, job)
+            elif kind == library.KIND_GRX:
+                built = self._build_grx_entry(filename, length, job)
             else:
                 built = self._build_scd_entry(filename, length, job)
             if built is None:
@@ -238,6 +241,42 @@ def build_files_handler(logger: logging.Logger, sessions) -> type:
                 detail=f"{len(info.relays)} IED(s)", rdb=info,
             ), info.sha256
 
+        def _build_grx_entry(self, filename, length, job):
+            """A SEL Grid export, into the same content cache an RDB uses
+            (`cache/rdb/<sha256>/source.grx`) and extracted into the same
+            layout, so it carries an `RdbInfo` like one. See `sellib.grx`.
+
+            Its `inventory.json` holds every device's password in clear text;
+            `sellib.grx` reads it in memory and never writes it out. Returns
+            `(entry, sha256)`."""
+            try:
+                info = grx_loader.process_upload_stream(
+                    self.rfile, length, filename,
+                    on_progress=lambda d, t, s: job.fraction(s, d, t),
+                )
+            except (OleFileError, ValueError) as e:
+                # ValueError is the GRX's own refusal (not a ZIP, no
+                # inventory, no relay with settings, a path climbing out);
+                # OleFileError would be the RDB loader's, kept here for
+                # symmetry with `_build_rdb_entry`. Both are the user's file,
+                # not the server, and both subclass nothing OSError catches
+                # first -- OleFileError DOES subclass OSError, hence the order.
+                job.fail(str(e))
+                self._send_json(400, {"ok": False, "error": f"GRX inválido: {e}"})
+                return None
+            except OSError as e:
+                job.fail(str(e))
+                self._send_json(500, {"ok": False,
+                                      "error": f"falha ao salvar/extrair: {e}"})
+                return None
+            info.display_name = library.display_name_for(filename,
+                                                         "arquivo.grx")
+            return library.FileEntry(
+                sha256=info.sha256, kind=library.KIND_GRX,
+                display_name=info.display_name, size=length,
+                detail=f"{len(info.relays)} IED(s)", rdb=info,
+            ), info.sha256
+
         def _build_scd_entry(self, filename, length, job):
             """An SCD is up to 200 MB and is the one upload whose bytes DO stay
             in the session (`files/<sha12>.scd`).
@@ -303,7 +342,8 @@ def build_files_handler(logger: logging.Logger, sessions) -> type:
             already in this project.
 
             Only the SCD has anything to throw away: it is a file in this
-            session's `files/`. An RDB lives in the shared content cache, which
+            session's `files/`. An RDB (or a GRX) lives in the shared content
+            cache, which
             has no owner and is swept on age and size -- deleting it here would
             pull the extraction out from under whoever else is using it.
 

@@ -377,7 +377,10 @@ class SessionHandler(BaseHTTPRequestHandler):
                         break
         if entry is None:
             return None
-        if kind and entry.kind != kind:
+        # `kind` may name several (`"rdb,grx"`, see `filelib.kinds`): the
+        # Comparador de Ajustes accepts either, every other tool names one.
+        wanted = filelib.kinds(kind)
+        if wanted is not None and entry.kind not in wanted:
             return None
         return entry
 

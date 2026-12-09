@@ -31,6 +31,7 @@ import tempfile
 from pathlib import Path
 
 from py61850.scl import SclDocument
+from sellib import grx as grx_loader
 from sellib import rdb as rdb_loader
 
 from pacct.library import model as library
@@ -100,6 +101,8 @@ def adopt(sessions, session, path, *, origin: str,
     try:
         if kind == library.KIND_RDB:
             entry = _rdb_entry(src, size, name, sha, origin)
+        elif kind == library.KIND_GRX:
+            entry = _grx_entry(src, size, name, sha, origin)
         elif kind == library.KIND_SCD:
             entry = _scd_entry(src, size, name, sha, origin, session)
         else:
@@ -161,6 +164,21 @@ def _rdb_entry(src: Path, size: int, name: str, sha: str, origin: str):
     info.display_name = library.display_name_for(name, "arquivo.rdb")
     return library.FileEntry(
         sha256=sha, kind=library.KIND_RDB, display_name=info.display_name,
+        size=size, detail=f"{len(info.relays)} IED(s)",
+        rdb=info, origin=origin,
+    )
+
+
+def _grx_entry(src: Path, size: int, name: str, sha: str, origin: str):
+    """No tool writes a `.grx` today. The branch exists because `kind_for`
+    knows the extension: without it a generated GRX would fall through to
+    `_plain_entry` and enter as KIND_GRX with no extraction, which is the one
+    shape `FileEntry.require_rdb` promises never to see."""
+    with open(src, "rb") as fh:
+        info = grx_loader.process_upload_stream(fh, size, name)
+    info.display_name = library.display_name_for(name, "arquivo.grx")
+    return library.FileEntry(
+        sha256=sha, kind=library.KIND_GRX, display_name=info.display_name,
         size=size, detail=f"{len(info.relays)} IED(s)",
         rdb=info, origin=origin,
     )

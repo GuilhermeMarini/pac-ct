@@ -75,8 +75,12 @@ def _get_or_normalize_relay(
     return normalized
 
 
-def rdb_summary(rdb_key: str, info: RdbInfo) -> dict:
-    """Summary of one RDB for the frontend payload."""
+def rdb_summary(rdb_key: str, info: RdbInfo, kind: str = "rdb") -> dict:
+    """Summary of one source file for the frontend payload.
+
+    `kind` is the library's (`rdb` for QuickSet, `grx` for SEL Grid): the
+    extraction is the same shape either way, so it is the one thing the
+    `RdbInfo` cannot say for itself."""
     relays = []
     for r in info.relays:
         fam = family_from_relaytype(r.model)
@@ -91,6 +95,7 @@ def rdb_summary(rdb_key: str, info: RdbInfo) -> dict:
         "key": rdb_key,
         "sha256": info.sha256,
         "filename": info.display_name,
+        "kind": kind,
         "reused": info.reused,
         "relays": relays,
     }

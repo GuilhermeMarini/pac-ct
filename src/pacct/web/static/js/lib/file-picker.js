@@ -32,7 +32,7 @@
   function savedNote(pf) {
     if (!pf) return "";
     var verb = pf.duplicate ? "já estava em" : "guardado em";
-    var usable = pf.kind === "rdb" || pf.kind === "scd" ? " — as outras ferramentas já podem escolhê-lo." : "";
+    var usable = pf.kind === "rdb" || pf.kind === "grx" || pf.kind === "scd" ? " — as outras ferramentas já podem escolhê-lo." : "";
     return '<div class="lib-note"><code>' + esc(pf.name) + "</code> " + verb + ' <a class="lnk" href="../files/">Arquivos do Projeto</a>' + usable + "</div>";
   }
   function list(kind) {
@@ -90,7 +90,10 @@
       if (!files.length) {
         var msg = document.createElement("div");
         msg.className = "noitems";
-        msg.textContent = "Nenhum " + (opts.kind || "arquivo").toUpperCase() + " no projeto — envie em ";
+        var kinds = (opts.kind || "arquivo").split(",").map(function(k) {
+          return k.trim().toUpperCase();
+        }).filter(Boolean);
+        msg.textContent = "Nenhum " + (kinds.join(" ou ") || "ARQUIVO") + " no projeto — envie em ";
         var a0 = document.createElement("a");
         a0.className = "lnk";
         a0.href = "../files/";
