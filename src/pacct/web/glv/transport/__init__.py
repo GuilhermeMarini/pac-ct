@@ -90,6 +90,16 @@ class Transport(Protocol):
         whether the as-built SCD was used or the factory table.
         """
 
+    def address_choices(self, bits):
+        """The bits among THESE the relay serves at more than one address,
+        with each candidate and what it reads now -- or None for a transport
+        that has no addresses to choose between (telnet names a bit, it does
+        not address one)."""
+
+    def choose_address(self, bit: str, ref: str | None) -> bool:
+        """Read `bit` at `ref` from now on; a falsy `ref` restores the
+        default. False when `ref` is not one of the bit's candidates."""
+
 
 def pick_transport(scan_mode: str, *, ip: str, port: int, acc_password: str,
                    relay_model, logger, **kwargs) -> Transport:

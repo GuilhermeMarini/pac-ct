@@ -36,7 +36,14 @@ cfbwrite>=1.0
 # CLONE booting normally does not -- `app.py` runs pip only for a package that
 # fails to import, and `sellib` still imports -- so a clone with an older venv
 # needs `python3 app.py --atualizar-deps` once.
-SELlib>=3.1.0
+#
+# 3.2.0 is the floor because it added `sel_address_candidates` and the `btype`
+# on each `ScdPoint`: the GLV reads every address a bit has in the SCD and
+# lets the user pick, and `sel_short_addresses` stopped choosing a SEL-2440's
+# Dbpos `DPCGGIO.DPCSO*` over the BOOLEAN `RBGGIO.SPCSO*` it ranked equal by
+# name -- the RB01 painted 1 on a relay where it was 0. With 3.1.x installed
+# the GLV fails at import.
+SELlib>=3.2.0
 openpyxl>=3.1
 # py61850. Two things now, where it used to be one. It is still the GLV's MMS
 # transport (`MmsClient`, `decode_data_definition`, `py61850.mms.pdu`), and

@@ -67,7 +67,7 @@ INFRASTRUCTURE: tuple[Route, ...] = (
     Route("mount", "GET", "/library", "The visitor's project files. PEEKS the session and never creates one, so an empty answer means no session."),
 )
 
-#: The nine mounts' own routes, 83 of them.
+#: The nine mounts' own routes, 85 of them.
 ROUTES: tuple[Route, ...] = (
     # -- dashboard (the home, mounted at the root) ---------------------------
     Route("dashboard", "GET", "/", "The menu. Resolves <!--VERSION--> here; the nav and menu body are resolved by the dispatcher, which knows the theme."),
@@ -92,6 +92,7 @@ ROUTES: tuple[Route, ...] = (
     Route("glv", "GET", "/group-state", "?d= -- the diagram's note groups."),
     Route("glv", "GET", "/note", "?d= -- the diagram's notes."),
     Route("glv", "GET", "/highlights", "?d= -- the diagram's highlights."),
+    Route("glv", "GET", "/addresses", "?d=&page= -- the open page's bits the relay serves at more than one MMS address, with each candidate's reading."),
     Route("glv", "GET", "/vb-source", "?d= -- where each VB in the diagram comes from in the SCD."),
     Route("glv", "GET", "/unreachable", "?d= -- logic the relay cannot reach, as JSON."),
     Route("glv", "GET", "/unreachable.txt", "?d= -- the same, as a text report. The only route whose path carries an extension."),
@@ -103,6 +104,7 @@ ROUTES: tuple[Route, ...] = (
     Route("glv", "POST", "/diagrams/activate", "?d= -- make a tab active. Returns {active} and nothing else."),
     Route("glv", "POST", "/connect", "?d= -- connect to the relay. 202 with a job handle; the only 202 in the application."),
     Route("glv", "POST", "/disconnect", "?d= -- drop the relay connection."),
+    Route("glv", "POST", "/addresses", "?d=&page= {bit, ref} -- read a bit at another of its addresses; ref null restores the default. 409 when ref is not one of them."),
     Route("glv", "POST", "/period", "?d= {interval_ms} -- polling cadence."),
     Route("glv", "POST", "/group-state", "?d= -- write the note groups."),
     Route("glv", "POST", "/note", "?d= -- write a note. Refuses a body over NOTE_MAX_BYTES."),
