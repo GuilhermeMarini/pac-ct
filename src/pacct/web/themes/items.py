@@ -95,9 +95,10 @@ TOOLS: list[Tool] = [
     Tool("settings-compare", "sel", "/settings-compare/",
          "Comparador de Ajustes", "Comparador",
          "até 7 relés lado a lado",
-         "Até 7 relés da mesma família (3xx/4xx/7xx) lado a lado; detecta "
-         "equações equivalentes por álgebra booleana.",
-         "RDB", note=3),
+         "Até 7 relés da mesma família (3xx/4xx/7xx) lado a lado, do RDB do "
+         "QuickSet ou do GRX do SEL Grid; detecta equações equivalentes por "
+         "álgebra booleana.",
+         "RDB / GRX", note=3),
     Tool("vb-updater", "sel", "/vb-updater/",
          "VB Updater", "VB Updater",
          "virtual bits GLE ↔ SCD",

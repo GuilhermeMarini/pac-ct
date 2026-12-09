@@ -25,6 +25,14 @@ from pacct.web.settings_compare import load_template, state
 
 INDEX_HTML = load_template("index.html")
 
+# What this tool reads: a QuickSet RDB and a SEL Grid GRX, which `sellib.grx`
+# extracts into the RDB's own layout -- `normalize_relay` cannot tell them
+# apart. One value, used by the listing (`/state`) AND by key resolution
+# (`_ensure_rdbs`): if the two disagreed, a GRX would show up on screen and
+# answer "rele nao encontrado" once chosen. It is the same string the page's
+# picker sends as `?kind=`.
+SOURCE_KINDS = f"{filelib.KIND_RDB},{filelib.KIND_GRX}"
+
 # The numbered navigation is the same on the nine screens -- lives in theme.py.
 
 
@@ -72,7 +80,7 @@ def build_settings_compare_handler(logger: logging.Logger, sessions) -> type:
                 with self.require_session().lock:
                     if key in st.rdbs:
                         continue
-                entry = self.library_entry(key, filelib.KIND_RDB)
+                entry = self.library_entry(key, SOURCE_KINDS)
                 if entry is not None and entry.rdb is not None:
                     with self.require_session().lock:
                         st.rdbs[_short_sha(entry.rdb.sha256)] = entry.rdb
@@ -99,11 +107,12 @@ def build_settings_compare_handler(logger: logging.Logger, sessions) -> type:
                 st = self.sess()
                 lib = filelib.library_for(sessions, self.require_session())
                 with self.require_session().lock:
-                    entries = [e for e in lib.list(filelib.KIND_RDB)
+                    entries = [e for e in lib.list(SOURCE_KINDS)
                                if e.rdb is not None]
                     for e in entries:
                         st.rdbs[_short_sha(e.require_rdb().sha256)] = e.require_rdb()
-                    rdbs = [state.rdb_summary(_short_sha(e.require_rdb().sha256), e.require_rdb())
+                    rdbs = [state.rdb_summary(_short_sha(e.require_rdb().sha256),
+                                              e.require_rdb(), e.kind)
                             for e in entries]
                 rdbs.reverse()
                 self._send_json(200, {"rdbs": rdbs})

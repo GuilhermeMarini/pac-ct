@@ -239,7 +239,7 @@ An entry is a permission, so its **unit** decides what the test lets through
 tomorrow. B13 did not pick one by taste. It read the unit off each package's
 own `__init__.py`, and the two packages involved say different things:
 
-- **`pacct/library/__init__.py`** is 66 lines, re-exports eighteen names, and
+- **`pacct/library/__init__.py`** is 72 lines, re-exports twenty names, and
   states the intent in prose: *"The names below are re-exported so a tool
   writes one import line (`from pacct import library as filelib`) … `derived`
   and `client` are NOT re-exported: only `web/session.py` reaches those."* A
@@ -385,11 +385,11 @@ Three things found while writing this, none of them acted on. B13 describes;
 each of these is a phase with its own reason.
 
 **F1 — the library has two spellings and one of them is the odd one out.**
-Seven tools write `from pacct import library as filelib`; `web/files/handler.py:25`
+Seven tools write `from pacct import library as filelib`; `web/files/handler.py:26`
 writes `from pacct.library import model as library`. Measured: `files` uses
-eleven names from it — `EXTENSIONS`, `LIBRARY_KEY`, `FileLibrary`, `kind_for`,
-`max_bytes_for`, `KIND_RDB`, `KIND_SCD`, `display_name_for`, `FileEntry`,
-`files_dir`, `scd_path_for` — and **every one of them is re-exported by the
+twelve names from it — `EXTENSIONS`, `LIBRARY_KEY`, `FileLibrary`, `kind_for`,
+`max_bytes_for`, `KIND_RDB`, `KIND_GRX`, `KIND_SCD`, `display_name_for`,
+`FileEntry`, `files_dir`, `scd_path_for` — and **every one of them is re-exported by the
 package**, so the two spellings are interchangeable today and the odd one buys
 nothing. It is defensible that the library's own screen reaches the model
 directly; it is also the kind of difference that is copied by the next tool

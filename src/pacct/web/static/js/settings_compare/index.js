@@ -102,7 +102,7 @@
     }
     S.relays = flat;
     if (flat.length === 0) {
-      el.innerHTML = '<div class="empty-state">Selecione um RDB acima.</div>';
+      el.innerHTML = '<div class="empty-state">Selecione um RDB ou GRX acima.</div>';
       updateRelayCount(0, 0);
       updateContinueButton();
       return;
@@ -138,7 +138,7 @@
         <span class="model">${escapeHtml(r.model || '?')}</span>
         <span class="ip">${escapeHtml(r.ip || '')}</span>
         ${badge}
-        <span class="rdb-tag" title="${escapeHtml(r.rdb_filename)}">${escapeHtml(r.rdb_filename.length > 28 ? r.rdb_filename.slice(0, 25) + '...' : r.rdb_filename)}</span>
+        <span class="rdb-tag" title="${escapeHtml(r.rdb_filename)}">${escapeHtml(midTrunc(r.rdb_filename))}</span>
       `;
       if (disabled) row.title = 'Nao e relé de protecao (provavelmente automacao/comunicacao).';
       row.addEventListener('click', (ev) => {
@@ -440,7 +440,7 @@
       const r = relayByKey[key];
       const title = r.rdb_filename ? `${r.label}\n${r.rdb_filename}\n\n(arraste para reordenar)` : r.label + '\n\n(arraste para reordenar)';
       const sub = r.rdb_filename
-        ? `<span class="relay-rdb">${escapeHtml(r.rdb_filename)}</span>`
+        ? `<span class="relay-rdb">${escapeHtml(midTrunc(r.rdb_filename))}</span>`
         : '';
       thead += `<th draggable="true" class="relay-col" data-relay-key="${escapeHtml(key)}" title="${escapeHtml(title)}"><span class="relay-name">${escapeHtml(r.label)}</span>${sub}</th>`;
     }
@@ -602,17 +602,31 @@
     renderVerdictFilters(); renderDiffContent();
   });
 
-  // ----- RDBs do projeto ---------------------------------------------------
+  // ----- RDBs e GRXs do projeto --------------------------------------------
   // Multi de proposito: a comparacao aceita ate 7 reles, e eles podem vir de
-  // RDBs diferentes -- e' o caso que impede um "RDB ativo" unico.
+  // arquivos diferentes -- e' o caso que impede um "RDB ativo" unico. E dois
+  // tipos: o RDB do QuickSet e o GRX do SEL Grid, que o `sellib.grx` extrai no
+  // mesmo layout. O `kind` e' o mesmo `SOURCE_KINDS` do handler.py: se os dois
+  // divergissem, um arquivo listado aqui responderia "rele nao encontrado".
   // Sem `annotate`: a contagem de reles ja vem no `detail` do proprio acervo,
   // e repetir "27 IED(s)" duas vezes na mesma linha nao informa nada.
   PICKER = SelLibrary.picker('rdb-list', {
-    kind: 'rdb', multi: true, label: 'RDBs do projeto (clique para escolher)',
+    kind: 'rdb,grx', multi: true,
+    label: 'RDBs e GRXs do projeto (clique para escolher)',
     onPick: (files) => aoEscolherRdbs(files),
   });
 
   // ----- helpers -----------------------------------------------------------
+  // Corta o nome NO MEIO, nao no fim: o QuickSet e o SEL Grid exportam a mesma
+  // subestacao como `X_2026_QuickSet.rdb` e `X_2026_Grid.grx`, e cortados no
+  // fim os dois viravam o mesmo `X_2026_...` -- justamente a coluna que diz de
+  // qual arquivo veio cada rele. O nome inteiro continua no `title`.
+  function midTrunc(s, n = 28) {
+    s = s == null ? '' : String(s);
+    if (s.length <= n) return s;
+    return s.slice(0, 12) + '…' + s.slice(s.length - (n - 12 - 1));
+  }
+
   function escapeHtml(s) {
     return (s == null ? '' : String(s))
       .replaceAll('&', '&amp;').replaceAll('<', '&lt;')
