@@ -27,7 +27,7 @@ says, and the screen says them in Portuguese.
 | # | Tool | Input | What it does |
 |---|------|-------|--------------|
 | 3 | **Visualizador de Lógica (GLV)**<br>`/glv/` | RDB + telnet | Live relay state drawn over the AcSELerator QuickSet GLE diagram (Fast Meter + Relay Word / TARGET). Several diagrams and several relays at the same time. |
-| 4 | **Comparador de Ajustes**<br>`/settings-compare/` | RDB | Up to 7 relays of the same family (3xx / 4xx / 7xx) side by side, per settings group, with SELOGIC logic equivalence (not just a text diff). |
+| 4 | **Comparador de Ajustes**<br>`/settings-compare/` | RDB / GRX | Up to 7 relays of the same family (3xx / 4xx / 7xx) side by side, per settings group, with SELOGIC logic equivalence (not just a text diff). Reads QuickSet RDBs **and SEL Grid `.grx` exports**, mixed in one comparison. |
 | 5 | **VB Updater**<br>`/vb-updater/` | RDB + SCD | Cross-matches Virtual Bit descriptions between the RDB's GLE (the port comment of `SYMBOL VBxxx`) and the SCD's `ExtRef` `desc`. Applies SCD -> GLE or GLE -> SCD, one at a time or in a batch. |
 | 6 | **Exportador de Comentários GLE**<br>`/gle-exporter/` | RDB + XLSX | Port comments in Excel, one sheet per GLE. Edit and re-import to generate an updated RDB. |
 | 7 | **Editor de Mapa DNP**<br>`/dnp-map/` | RDB | Edits each RDB relay's DNP3 points (`SET_D*.TXT`) in a table and re-exports the RDB. Warns (never blocks) about a name the relay does not know. |

@@ -27,6 +27,8 @@ from __future__ import annotations
 
 from pacct.library.model import (
     EXTENSIONS,
+    EXTRACTED_KINDS,
+    KIND_GRX,
     KIND_RDB,
     KIND_SCD,
     KIND_XLSX,
@@ -38,6 +40,7 @@ from pacct.library.model import (
     display_name_for,
     files_dir,
     kind_for,
+    kinds,
     library_for,
     library_response,
     max_bytes_for,
@@ -47,6 +50,8 @@ from pacct.library.model import (
 
 __all__ = [
     "EXTENSIONS",
+    "EXTRACTED_KINDS",
+    "KIND_GRX",
     "KIND_RDB",
     "KIND_SCD",
     "KIND_XLSX",
@@ -58,6 +63,7 @@ __all__ = [
     "display_name_for",
     "files_dir",
     "kind_for",
+    "kinds",
     "library_for",
     "library_response",
     "max_bytes_for",
