@@ -129,7 +129,7 @@ async function upload(files) {
   const list = [], rejected = [];
   picked.forEach((f) => (kindFor(f.name) ? list : rejected).push(f));
   if (!list.length) {
-    setStatus('Tipo não reconhecido — envie .rdb, .scd ou .xml: ' +
+    setStatus('Tipo não reconhecido — envie .rdb, .grx, .scd ou .xml: ' +
               rejected.map((f) => f.name).join('; ') + '.', 'err');
     rearmInput();   // nada subiu, mas a escolha errada nao pode ficar presa
     return;
@@ -158,7 +158,7 @@ async function upload(files) {
   if (dup.length === 1) parts.push('"' + dup[0] + '" já estava no projeto.');
   else if (dup.length) parts.push(dup.length + ' já estavam no projeto.');
   if (failed.length) parts.push('Falhou: ' + failed.join('; ') + '.');
-  if (rejected.length) parts.push('Ignorado (não é .rdb/.scd/.xml): ' +
+  if (rejected.length) parts.push('Ignorado (não é .rdb/.grx/.scd/.xml): ' +
                                   rejected.map((f) => f.name).join('; ') + '.');
 
   setStatus(parts.join(' '),

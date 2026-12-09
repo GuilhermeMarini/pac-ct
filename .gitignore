@@ -48,6 +48,11 @@ samples/*.rdb
 *.sed
 *.SED
 fixtures/ICD files/
+# Exportacao do SEL Grid: o inventory.json de dentro carrega as senhas de
+# todos os dispositivos EM TEXTO CLARO. Mesma regra do config.ini -- uma senha
+# commitada num repositorio publico fica no historico para sempre.
+*.grx
+*.GRX
 # Perfis DNP3 do fabricante: 4,7 MB de .zip que ficam locais, mesma
 # regra dos ICD acima.
 fixtures/DNP Profiles/

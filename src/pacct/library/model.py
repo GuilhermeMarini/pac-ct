@@ -25,6 +25,13 @@ from sellib.rdb import RdbInfo, short_sha
 LIBRARY_KEY = "files"
 
 KIND_RDB = "rdb"
+# A SEL Grid project export (`sellib.grx`). Extracted into the SAME layout and
+# content cache as an RDB, so it carries an `RdbInfo` like one -- but it is a
+# kind of its own and is NEVER folded into KIND_RDB: three tools write RDBs
+# back through olefile and would fail on a ZIP at export time, and the GLV
+# wants `.gle` files a GRX does not carry. A tool that can read one asks for
+# it by name (`?kind=rdb,grx`); every other picker never sees it.
+KIND_GRX = "grx"
 KIND_SCD = "scd"
 # Output only, never an upload: `kind_for` -- which is what `/upload`
 # validates against -- does NOT know `.xlsx`, on purpose. A spreadsheet is not
@@ -43,7 +50,13 @@ SCD_MAX_BYTES = 200 * 1024 * 1024
 # copy was there, it was keyed without the dots, and its own comment said it
 # mirrored `kind_for` -- which is the whole argument for handing the table
 # down rather than retyping it.
-EXTENSIONS = {".rdb": KIND_RDB, ".scd": KIND_SCD, ".xml": KIND_SCD}
+EXTENSIONS = {".rdb": KIND_RDB, ".grx": KIND_GRX,
+              ".scd": KIND_SCD, ".xml": KIND_SCD}
+
+# The kinds whose bytes live in the shared content cache, extracted at upload
+# time, rather than in the session's `files/`: they carry an `RdbInfo` and no
+# `path`, and they share the RDB's size ceiling.
+EXTRACTED_KINDS = frozenset({KIND_RDB, KIND_GRX})
 
 # C0 and DEL. CR and LF are the two that matter -- they reach a response
 # header -- and the rest are dropped with them because none of them is a
@@ -57,7 +70,20 @@ def kind_for(filename: str) -> str | None:
 
 
 def max_bytes_for(kind: str) -> int:
-    return RDB_MAX_BYTES if kind == KIND_RDB else SCD_MAX_BYTES
+    return RDB_MAX_BYTES if kind in EXTRACTED_KINDS else SCD_MAX_BYTES
+
+
+def kinds(spec: str | None) -> frozenset[str] | None:
+    """The kinds a `?kind=` value names: one (`rdb`) or several (`rdb,grx`).
+
+    None (and an empty string) means no filter at all. Several, because the
+    Comparador de Ajustes reads both an RDB and a GRX, and asking the same
+    library twice to show one list is how the two halves end up in different
+    orders.
+    """
+    if not spec:
+        return None
+    return frozenset(k.strip() for k in spec.split(",") if k.strip())
 
 
 def display_name_for(raw: str, fallback: str) -> str:
@@ -113,11 +139,12 @@ class FileEntry:
     uploaded_at: float = field(default_factory=time.time)
     # One line for the listing: "12 relés" / "31 IEDs".
     detail: str = ""
-    # kind == KIND_RDB: the extraction, already done at upload time.
+    # kind in EXTRACTED_KINDS: the extraction, already done at upload time.
     rdb: RdbInfo | None = None
-    # Everything that is NOT an RDB: the file inside this session's `files/`.
-    # An RDB has no path here on purpose -- its bytes live in the shared
-    # content cache (`cache/rdb/<sha256>/source.rdb`), never in the session.
+    # Everything that is NOT an RDB or a GRX: the file inside this session's
+    # `files/`. Those two have no path here on purpose -- their bytes live in
+    # the shared content cache (`cache/rdb/<sha256>/source.rdb` or
+    # `source.grx`), never in the session.
     path: Path | None = None
     # Empty for a file the visitor uploaded; the tool's name for one a tool
     # generated (see `derived.adopt`). It is a field of its own and NOT folded
@@ -176,7 +203,7 @@ class FileEntry:
 
     def file_path(self) -> Path | None:
         """The bytes on disk, whatever the kind -- what `/download` serves."""
-        if self.kind == KIND_RDB:
+        if self.kind in EXTRACTED_KINDS:
             return self.rdb.rdb_path if self.rdb is not None else None
         return self.path
 
@@ -207,8 +234,11 @@ class FileLibrary:
         return self.entries.get(sha256)
 
     def list(self, kind: str | None = None) -> list[FileEntry]:
+        """The entries of `kind`, which may name several (`"rdb,grx"`, see
+        `kinds`), in arrival order. None lists everything."""
+        wanted = kinds(kind)
         return [e for e in self.entries.values()
-                if kind is None or e.kind == kind]
+                if wanted is None or e.kind in wanted]
 
     def add(self, entry: FileEntry) -> tuple[FileEntry, bool]:
         """Store `entry`; return `(entry, already_there)`.

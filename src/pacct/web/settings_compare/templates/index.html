@@ -259,7 +259,8 @@ table.diff tr.section-header:first-child td { border-top: none; }
   <div>
     <h1>Comparador de Ajustes</h1>
     <div class="sub">Compara at&eacute; 7 rel&eacute;s SEL da mesma fam&iacute;lia
-      (3xx/4xx/7xx) a partir de RDBs.</div>
+      (3xx/4xx/7xx) a partir de RDBs (QuickSet) e GRXs (SEL Grid), misturados
+      &agrave; vontade.</div>
   </div>
   <span class="spacer"></span>
   <a class="lnk" href="/" title="Voltar ao menu de ferramentas">&#x2190; Menu</a>
@@ -269,14 +270,14 @@ table.diff tr.section-header:first-child td { border-top: none; }
 <div class="grid">
 <main class="col-main">
   <div class="stepper">
-    <div class="step active" data-step="1">1. RDBs e relés</div>
+    <div class="step active" data-step="1">1. Arquivos e relés</div>
     <div class="step" data-step="2">2. Grupos</div>
     <div class="step" data-step="3">3. Diff</div>
   </div>
 
   <div id="status"></div>
 
-  <!-- VIEW 1: RDB + relay picker -->
+  <!-- VIEW 1: RDB/GRX + relay picker -->
   <section class="view active" id="view-1">
     <div class="section-title">Fonte dos dados</div>
     <div id="rdb-list"></div>
@@ -289,7 +290,7 @@ table.diff tr.section-header:first-child td { border-top: none; }
         <button class="pri-btn primary" id="to-step-2" disabled>Continuar para grupos &rarr;</button>
       </div>
       <div class="relay-list" id="relay-list">
-        <div class="empty-state">Carregue um RDB acima.</div>
+        <div class="empty-state">Escolha um RDB ou GRX acima.</div>
       </div>
     </div>
   </section>
@@ -345,8 +346,8 @@ table.diff tr.section-header:first-child td { border-top: none; }
     n&uacute;mero do Virtual Bit. A l&oacute;gica &eacute; a mesma, mas confira o
     mapeamento GOOSE antes de igualar.</div>
   <div class="note"><span class="n">4</span>A compara&ccedil;&atilde;o &eacute; sobre
-    o <b>RDB</b>, n&atilde;o sobre o rel&eacute;. Confirme que o arquivo &eacute; o
-    mesmo que foi baixado no equipamento.</div>
+    o <b>arquivo</b> (RDB ou GRX), n&atilde;o sobre o rel&eacute;. Confirme que
+    o arquivo &eacute; o mesmo que foi baixado no equipamento.</div>
 </aside>
 </div>
 </div>
