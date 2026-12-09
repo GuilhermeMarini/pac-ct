@@ -280,13 +280,16 @@
   .conn-var.bit-0 { background: #e8e8e8; border: 1px solid #888; }
   .conn-var.bit-unknown { background: #fff4c8; border: 1px dashed #d49a00; }
   /* "Fora do modelo" -- o painel das variaveis que esta conexao nao le. */
-  #unreachable > summary {
+  #unreachable > summary, #addresses > summary {
     cursor: pointer; font-size: 12px; color: var(--accent);
     list-style: none; display: flex; align-items: center; gap: 6px;
   }
-  #unreachable > summary::-webkit-details-marker { display: none; }
-  #unreachable > summary::before { content: '\25B8'; font-size: 9px; color: var(--text-3); }
-  #unreachable[open] > summary::before { content: '\25BE'; }
+  #unreachable > summary::-webkit-details-marker,
+  #addresses > summary::-webkit-details-marker { display: none; }
+  #unreachable > summary::before,
+  #addresses > summary::before { content: '\25B8'; font-size: 9px; color: var(--text-3); }
+  #unreachable[open] > summary::before,
+  #addresses[open] > summary::before { content: '\25BE'; }
   .uc-count {
     font-size: 10px; padding: 0 4px; border-radius: var(--radius);
     border: 1px solid var(--missing); background: var(--tint-missing);
@@ -298,6 +301,36 @@
   .uc-count[data-state="unknown"] {
     border-color: var(--border-ctl); background: none; color: var(--text-3);
   }
+  /* "Endereço MMS": ha bits com mais de um endereco, mas todos leem igual --
+     informacao, nao alarme. Divergindo, volta ao tom de "faltando". */
+  .uc-count[data-state="info"] {
+    border-color: var(--border-ctl); background: var(--surface-2); color: var(--text-2);
+  }
+  .ad-list { font-size: 10px; max-height: 40vh; overflow-y: auto; }
+  .ad-bit { padding: var(--s1) 0; border-top: 1px dotted var(--border); }
+  .ad-head { display: flex; align-items: baseline; gap: var(--s1); flex-wrap: wrap; }
+  .ad-head strong { font-family: var(--mono); font-size: 11px; color: var(--text); }
+  .ad-flag {
+    font-size: 9px; padding: 0 4px; border-radius: var(--radius);
+    border: 1px solid var(--border-ctl); color: var(--text-2);
+  }
+  .ad-flag-err { border-color: var(--missing); background: var(--tint-missing); color: var(--missing); }
+  .ad-flag-user { border-color: var(--accent); color: var(--accent); }
+  /* Grade e nao flex: com flex cada linha quebraria as colunas num x
+     diferente e as tres alternativas de um bit nao se leriam como tabela. */
+  .ad-opt {
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto auto;
+    align-items: center; gap: var(--s1); cursor: pointer; padding: 1px 0;
+  }
+  .ad-opt input { margin: 0; }
+  .ad-item { font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ad-type { color: var(--text-3); font-family: var(--mono); }
+  .ad-val { font-family: var(--mono); min-width: 3ch; text-align: right; }
+  .ad-val[data-reading="1"] { color: var(--ok); font-weight: bold; }
+  .ad-val[data-reading=""] { color: var(--text-3); }
+  .ad-def { font-size: 9px; color: var(--text-3); }
+  .ad-more { margin-top: var(--s1); }
+  .ad-more > summary { cursor: pointer; color: var(--text-2); }
   .uc-hint { font-size: 10px; color: var(--text-2); line-height: 1.4; margin: 6px 0; }
   .uc-actions { display: flex; gap: 4px; margin-bottom: 6px; }
   .uc-btn {
@@ -754,6 +787,19 @@
            title="Baixar a lista como .txt">Baixar .txt</a>
       </div>
       <div class="uc-list" id="unreachable-list"></div>
+    </details>
+  </section>
+  <section>
+    <!-- Bits que o SCD enderecou mais de uma vez e que o rele serve em todos
+         os enderecos -- o RB01 de um SEL-2440 esta em RBGGIO, PRBGGIO e num
+         DPCGGIO de ponto duplo. O marcado e' o que o diagrama le, e a escolha
+         fica salva por IED. Fechado por padrao, como o de cima: as leituras
+         das alternativas so' sao feitas enquanto ele esta aberto. -->
+    <details id="addresses">
+      <summary>Endereço MMS <span class="uc-count" id="addresses-count"
+                                  data-state="unknown">&mdash;</span></summary>
+      <div class="uc-hint" id="addresses-hint"></div>
+      <div class="ad-list" id="addresses-list"></div>
     </details>
   </section>
   <section>

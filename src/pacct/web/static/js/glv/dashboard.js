@@ -35,6 +35,7 @@ let lastValues = { digitals: {}, analogs: {}, ts: 0, error: "" };
 let varSearch = null;  // exposto pra loadPage() re-aplicar busca após troca de página
 let zoomCtl = null;    // exposto pra loadPage() reajustar o zoom na nova página
 let vbSourceCtl = null;// exposto pra loadPage() re-aplicar a camada de fonte dos VB
+let addressCtl = null; // exposto pra loadPage() buscar os enderecos da pagina nova
 
 // Controle de período: so' existe pro modo MMS (ver diagram.py:set_interval_ms
 // -- telnet nao tem piso proprio pra isto mexer). `activeScanMode` vem de
@@ -127,6 +128,7 @@ async function loadPage(safeId, name) {
   // Depois dos valores: a tinta de auditoria escreve por cima das classes de
   // estado, e um `applyValues` posterior a apagaria.
   if (vbSourceCtl) vbSourceCtl.onPageChange();
+  if (addressCtl) addressCtl.onPageChange();
 }
 
 // =============================================================================
@@ -2215,6 +2217,207 @@ const unreachCtl = (function () {
 })();
 
 // =============================================================================
+// "Endereço MMS": os bits da PAGINA ABERTA que o rele serve em mais de um
+// endereco, e qual deles o diagrama le.
+//
+// O caso que trouxe isto: um SEL-2440 cujo SCD da' ao RB01 tres enderecos de
+// estado -- RBGGIO1.SPCSO01 e PRBGGIO1.SPCSO01 (BOOLEAN) e DPCGGIO1.DPCSO1
+// (Dbpos, ponto duplo). O de ponto duplo vinha primeiro no arquivo, era o
+// lido, e o diagrama pintava RB01 = 1 com o rele em 0. Agora o BOOLEAN ganha
+// por padrao, e este painel deixa a pessoa escolher outro quando quiser.
+//
+// Por PAGINA, como a cobertura: quem abre o painel esta olhando um bit
+// desenhado. As leituras de cada alternativa so' existem enquanto alguem
+// pergunta (o servidor as le por 5 s a cada GET), entao o painel aberto
+// pergunta a cada 1,5 s e o fechado so' quando a aba, a conexao ou a pagina
+// mudam -- para manter a contagem do resumo.
+// =============================================================================
+addressCtl = (function () {
+  const details = document.getElementById('addresses');
+  const countEl = document.getElementById('addresses-count');
+  const hintEl = document.getElementById('addresses-hint');
+  const listEl = document.getElementById('addresses-list');
+  if (!details) {
+    return { refresh() {}, reset() {}, onTabs() {}, onPageChange() {} };
+  }
+
+  const OPEN_EVERY_MS = 1500;
+  let timer = null;
+  let lastKey = null;
+  let lastText = null;     // a resposta repintada por ultimo, crua
+  let busy = false;        // um POST em voo: nao repinta por cima do clique
+  let seq = 0;             // descarta uma resposta que chegou depois da seguinte
+  let moreOpen = false;    // o grupo "mesmo tipo" sobrevive a repintura
+
+  function esc(t) {
+    return String(t).replace(/[&<>"]/g, c => (
+      {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+  }
+
+  // "RBGGIO1$ST$SPCSO01$stVal" -> "RBGGIO1.SPCSO01.stVal". O FC sai porque
+  // aqui e' sempre um estado; o endereco inteiro, com o LD, fica no title.
+  function shortItem(item) {
+    const p = String(item).split('$');
+    return p.length >= 4 ? [p[0]].concat(p.slice(2)).join('.') : String(item);
+  }
+
+  // O bit que sairia dali, e o valor cru quando nao e' um booleano (um Dbpos
+  // "00" lido como 0 diz mais com o "00" ao lado). Sem leitura ainda: "—".
+  function shownValue(c) {
+    if (c.value === null || c.value === undefined) return '—';
+    if (c.reading === null || c.reading === undefined) return String(c.value);
+    return typeof c.value === 'string' ? c.reading + ' ("' + c.value + '")'
+                                       : String(c.reading);
+  }
+
+  function row(b) {
+    const flags = [];
+    if (b.diverge) flags.push('<span class="ad-flag ad-flag-err">leituras divergem</span>');
+    if (b.mixed_types) flags.push('<span class="ad-flag">tipos diferentes</span>');
+    if (b.user_choice) flags.push('<span class="ad-flag ad-flag-user">escolhido</span>');
+    const opts = (b.candidates || []).map(c => {
+      const reading = (c.reading === null || c.reading === undefined) ? '' : c.reading;
+      return '<label class="ad-opt" title="' + esc(c.ref) + '">'
+        + '<input type="radio" name="ad-' + esc(b.bit) + '" value="' + esc(c.ref)
+        + '" data-bit="' + esc(b.bit) + '"' + (c.ref === b.chosen ? ' checked' : '') + '>'
+        + '<span class="ad-item">' + esc(shortItem(c.item)) + '</span>'
+        + '<span class="ad-type">' + esc(c.btype || '?') + '</span>'
+        + '<span class="ad-val" data-reading="' + reading + '">' + esc(shownValue(c)) + '</span>'
+        + '<span class="ad-def">' + (c.ref === b.default ? 'padrão' : '') + '</span>'
+        + '</label>';
+    }).join('');
+    return '<div class="ad-bit"><div class="ad-head"><strong>' + esc(b.bit)
+         + '</strong>' + flags.join('') + '</div>' + opts + '</div>';
+  }
+
+  function paint(data) {
+    if (!data.available) {
+      countEl.textContent = '—';
+      countEl.dataset.state = 'unknown';
+      hintEl.textContent = (data.scan_mode === 'mms')
+        ? 'Conecte o diagrama para ver os endereços de cada bit.'
+        : 'Só a leitura por MMS escolhe entre endereços: por telnet o bit '
+          + 'é pedido ao relé pelo nome.';
+      listEl.innerHTML = '';
+      return;
+    }
+    const bits = data.bits || [];
+    // O que pode mudar o desenho primeiro: leituras que discordam, depois
+    // tipos diferentes (um Dbpos ao lado de um BOOLEAN), depois o que a
+    // pessoa ja' escolheu. Enderecos do mesmo tipo que leem igual -- RBGGIO e
+    // PRBGGIO, quase sempre -- ficam num grupo fechado.
+    const notable = bits.filter(b => b.diverge || b.mixed_types || b.user_choice);
+    const same = bits.filter(b => !(b.diverge || b.mixed_types || b.user_choice));
+    notable.sort((a, b) => (b.diverge - a.diverge) || (b.mixed_types - a.mixed_types));
+    const diverging = bits.filter(b => b.diverge).length;
+    countEl.textContent = diverging ? diverging + '/' + bits.length : String(bits.length);
+    countEl.dataset.state = !bits.length ? 'none' : (diverging ? 'some' : 'info');
+    hintEl.textContent = bits.length
+      ? 'O SCD dá a estes bits mais de um endereço, e o relé serve todos. O '
+        + 'marcado é o que o diagrama lê; "padrão" é o que o PAC CT escolheria '
+        + 'sozinho. A escolha fica salva para o IED ' + (data.ied || '') + '.'
+      : 'Nenhum bit desta página tem mais de um endereço no relé.';
+    let html = notable.map(row).join('');
+    if (same.length) {
+      html += '<details class="ad-more"' + (moreOpen ? ' open' : '') + '><summary>'
+            + same.length + (same.length === 1 ? ' bit' : ' bits')
+            + ' com endereços do mesmo tipo</summary>' + same.map(row).join('')
+            + '</details>';
+    }
+    const top = listEl.scrollTop;
+    listEl.innerHTML = html;
+    listEl.scrollTop = top;
+  }
+
+  function url() {
+    return withD('/addresses?page=' + encodeURIComponent(currentPage));
+  }
+
+  async function refresh() {
+    if (busy) return;
+    const my = ++seq;
+    try {
+      const r = await fetch(url(), { cache: 'no-store' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const text = await r.text();
+      // Repintar a cada 1,5 s com a mesma resposta so' arriscaria engolir um
+      // clique no meio do caminho; as leituras quase nunca mudam.
+      if (my !== seq || busy || text === lastText) return;
+      lastText = text;
+      paint(JSON.parse(text));
+    } catch (e) {
+      console.warn('falha ao buscar os endereços MMS:', e);
+    }
+  }
+
+  // `toggle` nao borbulha: o grupo "mesmo tipo" e' ouvido na captura.
+  listEl.addEventListener('toggle', (e) => {
+    if (e.target.classList && e.target.classList.contains('ad-more')) {
+      moreOpen = e.target.open;
+    }
+  }, true);
+
+  listEl.addEventListener('change', async (e) => {
+    const inp = e.target;
+    if (!inp || inp.type !== 'radio') return;
+    busy = true;
+    seq++;
+    try {
+      const r = await fetch(url(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ bit: inp.dataset.bit, ref: inp.value }),
+      });
+      const text = await r.text();
+      if (!r.ok) {
+        let msg = 'falha ao trocar o endereço (HTTP ' + r.status + ')';
+        try { msg = JSON.parse(text).error || msg; } catch (_) { /* corpo nao-JSON */ }
+        alert(msg);
+        lastText = null;       // repinta o que vale de verdade
+        return;
+      }
+      lastText = text;
+      paint(JSON.parse(text));
+    } catch (err) {
+      alert('Falha ao trocar o endereço: ' + err);
+      lastText = null;
+    } finally {
+      busy = false;
+      if (lastText === null) refresh();
+    }
+  });
+
+  function startTimer() {
+    if (!timer) timer = setInterval(refresh, OPEN_EVERY_MS);
+  }
+  function stopTimer() {
+    if (timer) { clearInterval(timer); timer = null; }
+  }
+
+  details.addEventListener('toggle', () => {
+    if (details.open) { refresh(); startTimer(); } else { stopTimer(); }
+  });
+
+  function keyNow() {
+    const t = tabFromId(activeDiagram);
+    return activeDiagram + ':' + (t ? t.status + ':' + t.connected : '-');
+  }
+
+  return {
+    refresh,
+    reset() { lastKey = keyNow(); lastText = null; refresh(); },
+    onPageChange() { lastText = null; refresh(); },
+    onTabs() {
+      const key = keyNow();
+      if (key === lastKey) return;
+      lastKey = key;
+      lastText = null;
+      refresh();
+    },
+  };
+})();
+
+// =============================================================================
 // Faixa de abas: um diagrama por aba, com o estado da conexao na propria aba.
 // Trocar de aba NAO recarrega a pagina -- busca /meta?d= e re-renderiza a
 // faixa de paginas e o viewer.
@@ -2314,6 +2517,7 @@ async function refreshTabs() {
     }
     renderTabs();
     unreachCtl.onTabs();
+    if (addressCtl) addressCtl.onTabs();
   } catch (e) {
     console.warn('falha ao atualizar abas:', e);
   }
@@ -2353,6 +2557,7 @@ function applyMeta(meta) {
   // Aba nova, lista nova: o que sobrou na tela e' de outro rele.
   unreachCtl.reset();
   if (vbSourceCtl) vbSourceCtl.reset();
+  if (addressCtl) addressCtl.reset();
   return loadPage(meta.initial, '');
 }
 

@@ -313,6 +313,14 @@ def build_glv_handler(logger, sessions, defaults: GlvDefaults) -> type:
                 self._send_json(200, self._vb_source_payload(d))
                 return
 
+            if path == "/addresses":
+                st, d = self._diagram(qs)
+                if d is None:
+                    return
+                page = (qs.get("page") or [""])[0]
+                self._send_json(200, d.address_choices(page))
+                return
+
             if path == "/unreachable":
                 st, d = self._diagram(qs)
                 if d is None:
@@ -468,6 +476,34 @@ def build_glv_handler(logger, sessions, defaults: GlvDefaults) -> type:
                     self._send_json(400, {"error": "intervalo inválido"})
                     return
                 self._send_json(200, d.set_interval_ms(ms))
+                return
+            if route == "/addresses":
+                st, d = self._diagram(qs)
+                if d is None:
+                    return
+                body, _ = self._body()
+                try:
+                    data = json.loads(body or b"{}")
+                    bit = str(data.get("bit") or "")
+                    ref = data.get("ref") or None
+                except (AttributeError, json.JSONDecodeError):
+                    self._send_json(400, {"error": "corpo inválido"})
+                    return
+                if not bit or (ref is not None and not isinstance(ref, str)):
+                    self._send_json(400, {"error": "informe bit e ref"})
+                    return
+                if not d.choose_address(bit, ref):
+                    # Disconnected, telnet, or a `ref` that is not one of
+                    # this bit's served addresses: the map is unchanged, and
+                    # saying 409 rather than 400 because the same request
+                    # would succeed against the state the screen thinks it
+                    # is showing.
+                    self._send_json(409, {
+                        "error": f"{bit}: endereço não está entre os que "
+                                 f"este relé serve para o bit"})
+                    return
+                page = (qs.get("page") or [""])[0]
+                self._send_json(200, d.address_choices(page))
                 return
             if route in ("/group-state", "/note", "/highlights"):
                 self._notes_post(route, qs)

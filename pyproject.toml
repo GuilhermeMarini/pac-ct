@@ -39,7 +39,7 @@ dependencies = [
     # other is the kind of difference nobody notices until a relay is on the
     # bench.
     "cfbwrite>=1.0",
-    "SELlib>=3.1.0",
+    "SELlib>=3.2.0",
     "openpyxl>=3.1",
     # Both the GLV's MMS transport and, since 0.3.0, the IEC 61850-6 reader
     # four tools here read an SCD through. A FINAL, not a pre-release: a

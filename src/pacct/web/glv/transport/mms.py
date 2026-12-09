@@ -70,9 +70,10 @@ from py61850 import MmsClient
 from py61850.errors import Iec61850Error
 from sellib.scl import mms_tables
 from sellib.scl.mms_tables import decode_bit
-from sellib.scl.read import sel_short_addresses
+from sellib.scl.read import sel_address_candidates
 
-from pacct.web.glv.mms_map import ld_suffixes, resolve_map
+from pacct.web.glv import address_choices
+from pacct.web.glv.mms_map import MmsMap, ld_suffixes, plain_bit, resolve_map
 from pacct.web.glv.poll import FirstTimeLog
 from pacct.web.glv.transport import MODE_MMS, drawing_variables
 
@@ -97,6 +98,12 @@ IDLE_INTERVAL = 0.050
 # what spares this transport the telnet trick of closing the socket to wake a
 # stuck read.
 SOCKET_TIMEOUT = 10
+
+# How long the alternative addresses of the open page keep being read after
+# the last time somebody asked to see them (`address_choices`). The panel that
+# shows them asks every second while it is open, so this is "while the panel
+# is open" plus a margin -- and when it closes, the extra leaves stop.
+ALTERNATIVES_TTL = 5.0
 
 # The item that carries the FID. It is `DC` (description) and not `ST`: NamPlt
 # is a nameplate-data DO, not a state.
@@ -171,6 +178,19 @@ class MmsTransport:
         self._directory_by_ld: dict = {}
         self._lds: list = []
         self._wanted: set = set()
+        # The two map sources as the last `prepare_bits` read them, so that
+        # changing the address of ONE bit re-resolves the map without parsing
+        # the SCD again (1.5 s for a 22 MB file).
+        self._scd_candidates: dict = {}
+        self._table = None
+        # `BIT -> MmsPoint.ref` the user chose, loaded from disk the first
+        # time the IED of the SCD is known. `None` = not loaded yet.
+        self._choices: dict | None = None
+        # The alternative addresses are read only while someone looks at
+        # them: until this monotonic instant, and into this dict, which the
+        # polling thread swaps whole.
+        self._alt_until = 0.0
+        self._alt_values: dict = {}
         self._last_cycle = 0.0
         self._cycles: list = []
         self._lock = threading.RLock()
@@ -330,7 +350,11 @@ class MmsTransport:
     # -- descoberta ---------------------------------------------------------
 
     def _sources(self):
-        """`(SCD points, factory table)` -- the map's two sources.
+        """`(SCD candidates, factory table)` -- the map's two sources.
+
+        The SCD half is `BIT -> (ScdPoint, ...)`, every address of each bit
+        best first, so that a bit the SCD addresses more than once can be read
+        at whichever one the user picks.
 
         Neither of them talks to the relay: the SCD is a project file and the
         table is embedded data. What checks them is the directory, already
@@ -339,7 +363,7 @@ class MmsTransport:
         scd_points: dict = {}
         if self.scd_path:
             try:
-                by_ied = sel_short_addresses(self.scd_path)
+                by_ied = sel_address_candidates(self.scd_path)
             except Exception as e:
                 self.logger.warning("[glv] %s: SCD ilegível (%s); seguindo só "
                                     "com a tabela de fábrica", self.key, e)
@@ -461,7 +485,8 @@ class MmsTransport:
             # them it falls back to a common prefix, and two LDs sharing more
             # than the IED name (`...ANN` and `...CON`) resolve to the wrong
             # one -- silently, with the whole map pointing at the next LD.
-            suffixes = {p.ld_inst for p in scd_points.values() if p.ld_inst}
+            suffixes = {p.ld_inst for cands in scd_points.values()
+                        for p in cands if p.ld_inst}
             if table is not None:
                 suffixes |= {suf for suf, _ in table.bits.values() if suf}
             self._ld_by_suffix = ld_suffixes(self._lds, suffixes=suffixes)
@@ -470,10 +495,10 @@ class MmsTransport:
                 for suf, ld in self._ld_by_suffix.items()
             }
 
-            self._map = resolve_map(
-                wanted=self._wanted, directory=self._directory,
-                ld_by_suffix=self._ld_by_suffix, scd_points=scd_points,
-                table=table)
+            self._scd_candidates, self._table = scd_points, table
+            if self._choices is None:
+                self._choices = address_choices.load(self.ied_name)
+            self._map = self._resolve()
             # The refusal is judged over the bits THIS diagram asked for,
             # not over the union accumulated on the link. `_wanted` never
             # shrinks when a diagram disconnects, so judging by the union
@@ -492,14 +517,7 @@ class MmsTransport:
             # would keep reading the plan from the FIRST call and the second
             # diagram's bits would stay indeterminate until somebody
             # reconnected.
-            #
-            # Sorted by (LD, item), and not in the order the bits came out of
-            # a `set`: py61850 batches the pairs AS THEY COME, so a list that
-            # alternates LD spends one extra request at every batch boundary
-            # -- and a plan that is stable between runs makes the log and the
-            # network capture give the same sequence twice.
-            self._plan = tuple(sorted(self._map.points.values(),
-                                      key=lambda p: (p.ld, p.item)))
+            self._publish_plan(self._map)
 
             added = len(set(self._map.points) - before)
             self.logger.info(
@@ -513,6 +531,100 @@ class MmsTransport:
                                  ", ".join(cov.missing[:20])
                                  + (" ..." if len(cov.missing) > 20 else ""))
             return added
+
+    def _resolve(self) -> MmsMap:
+        return resolve_map(
+            wanted=self._wanted, directory=self._directory,
+            ld_by_suffix=self._ld_by_suffix,
+            scd_candidates=self._scd_candidates,
+            choices=self._choices or {}, table=self._table)
+
+    def _publish_plan(self, mms_map: MmsMap) -> None:
+        """Swaps the polling thread's plan for this map's.
+
+        Sorted by (LD, item), and not in the order the bits came out of a
+        `set`: py61850 batches the pairs AS THEY COME, so a list that
+        alternates LD spends one extra request at every batch boundary -- and
+        a plan that is stable between runs makes the log and the network
+        capture give the same sequence twice.
+        """
+        self._plan = tuple(sorted(mms_map.points.values(),
+                                  key=lambda p: (p.ld, p.item)))
+
+    # -- choosing between the addresses of one bit --------------------------
+
+    def address_choices(self, bits):
+        """The bits among THESE that the relay serves at more than one
+        address, each with its candidates and what each one reads now.
+
+        `None` before there is a map, like `coverage_for`. Asking is also what
+        keeps the alternatives being read (`ALTERNATIVES_TTL`): their values
+        only exist while somebody looks, and the first answer after opening
+        the panel may therefore have none yet.
+        """
+        if self._map is None:
+            return None
+        self._alt_until = time.monotonic() + ALTERNATIVES_TTL
+        wanted = {b.upper() for b in bits}
+        alt_values = self._alt_values
+        choices = self._choices or {}
+        rows = []
+        for bit in sorted(wanted & set(self._map.alternatives)):
+            served = self._map.alternatives[bit]
+            chosen = self._map.points.get(bit)
+            cands = []
+            for p in served:
+                raw = alt_values.get((p.ld, p.item))
+                reading = (None if raw is None or isinstance(raw, dict)
+                           else decode_bit(p.rule, raw) if p.rule is not None
+                           else plain_bit(raw))
+                cands.append({
+                    "ref": p.ref, "ld": p.ld, "item": p.item,
+                    "btype": p.btype or "", "value": _shown(raw),
+                    "reading": reading})
+            readings = {c["reading"] for c in cands} - {None}
+            rows.append({
+                "bit": bit,
+                "chosen": chosen.ref if chosen is not None else "",
+                "default": served[0].ref,
+                "user_choice": bit in choices,
+                "mixed_types": len({p.btype for p in served}) > 1,
+                "diverge": len(readings) > 1,
+                "candidates": cands,
+            })
+        return {"bits": rows, "ied": self.ied_name or ""}
+
+    def choose_address(self, bit: str, ref: str | None) -> bool:
+        """Reads `bit` at `ref` from the next turn on; `None`/`""` goes back
+        to the default. `False` when `ref` is not one of the bit's served
+        addresses -- a stale screen or a hand-written request, and in both
+        cases the map stays as it was.
+
+        Persisted per IED of the SCD (`address_choices.save`), so the choice
+        survives a reconnect and a restart.
+        """
+        bit = (bit or "").upper()
+        with self._lock:
+            if self._map is None:
+                return False
+            served = self._map.alternatives.get(bit, ())
+            if ref and all(p.ref != ref for p in served):
+                return False
+            if not ref and not served:
+                return False
+            choices = dict(self._choices or {})
+            if ref and ref != served[0].ref:
+                choices[bit] = ref
+            else:
+                choices.pop(bit, None)
+            self._choices = choices
+            self._map = self._resolve()
+            self._publish_plan(self._map)
+        address_choices.save(self.ied_name, choices)
+        self.logger.info("[glv] %s: %s lido em %s%s", self.key, bit,
+                         self._map.points[bit].ref if bit in self._map.points
+                         else "?", "" if ref else " (padrão)")
+        return True
 
     # -- polling ------------------------------------------------------------
 
@@ -565,6 +677,16 @@ class MmsTransport:
                           if not wanted or p.bit in wanted]
                 digitals: dict = {}
                 expected = len(points)
+                # The other addresses of the page's ambiguous bits, read
+                # beside the chosen ones only while the panel that shows them
+                # is open. They are never painted and never counted in
+                # `expected`: what they feed is the user's choice.
+                alts: list = []
+                amap = self._map
+                if amap is not None and amap.alternatives \
+                        and time.monotonic() < self._alt_until:
+                    alts = [q for p in points
+                            for q in amap.alternatives.get(p.bit, ())]
                 # The requested leaves, WITHOUT repeats: a decorated point
                 # (`db:52A|52B?0:1:2:3`) puts two bits on the same
                 # `LN$FC$DO$DA`, and naming the leaf twice only spends TPDU
@@ -573,7 +695,7 @@ class MmsTransport:
                 # batch boundary.
                 refs: list = []
                 seen: set = set()
-                for p in points:
+                for p in [*points, *alts]:
                     ref = (p.ld, p.item)
                     if ref not in seen:
                         seen.add(ref)
@@ -611,7 +733,17 @@ class MmsTransport:
                             continue
                         digitals[p.bit] = reading
                         continue
-                    digitals[p.bit] = int(bool(value))
+                    # Never `int(bool(value))`: a Dbpos is the string "00",
+                    # and `bool("00")` is True. `plain_bit` reads a BOOLEAN
+                    # as itself, a Dbpos as on/not-on, and refuses the rest.
+                    reading = plain_bit(value)
+                    if reading is None:
+                        continue
+                    digitals[p.bit] = reading
+                # Swapped whole, every turn: emptied when the panel closes,
+                # so reopening it never shows a value from minutes ago.
+                self._alt_values = {(q.ld, q.item): values.get((q.ld, q.item))
+                                    for q in alts}
 
                 # A partial read has to show, as in TAR mode: a bit that
                 # did not arrive vanishes from the payload and the diagram
@@ -689,3 +821,15 @@ class MmsTransport:
             1000 * (worst[0] - worst[1] - worst[2]), worst[3],
             1000 * mid[2])
         self._cycles.clear()
+
+
+def _shown(value):
+    """A value read off the relay, as the address panel prints it: JSON-safe,
+    and a failed access as its error code rather than as a dict."""
+    if value is None:
+        return None
+    if isinstance(value, dict):
+        return f"erro: {value.get('error', '?')}"
+    if isinstance(value, (bool, int, float, str)):
+        return value
+    return repr(value)
