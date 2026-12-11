@@ -4,7 +4,7 @@ The behaviour lives in `web/static/js/glv/dashboard.js` and nothing in this
 suite runs JavaScript -- it was verified in a browser (see
 docs/ENGINEERING-NOTES.md). Pinned here are the failures that answer 200 and
 show nothing: a hook the script reads and the template no longer has (`null`
-at the top level, and the whole screen comes up blank), and the two things the
+at the top level, and the whole screen comes up blank), and the things the
 feature rests on that a later edit could undo without noticing.
 """
 from __future__ import annotations
@@ -39,39 +39,52 @@ def test_the_pane_template_has_every_part_makepane_reads():
     make = JS[JS.index("function makePane()"):JS.index("function noValues()")]
     classes = re.findall(r"q\('\.([\w-]+)'\)", make)
     actions = re.findall(r"""q\('\[data-act="(\w+)"\]'\)""", make)
-    assert len(classes) >= 6 and len(actions) == 3
+    assert len(classes) >= 7 and actions == ["close"]
     for name in classes:
         assert f'class="{name}"' in tpl, name
-    for name in actions:
+    # The zoom buttons are read by `setupZoom`, also at the top level.
+    zoom = re.findall(r"\w+: q\('(\w+)'\)", JS[JS.index("function setupZoom()"):])
+    assert zoom == ["out", "level", "in", "width", "page"]
+    for name in actions + zoom:
         assert f'data-act="{name}"' in tpl, name
     assert HTML.index("</template>") < HTML.index("/static/js/glv/dashboard.js")
 
 
+def test_nothing_links_one_pane_to_the_other():
+    """Page, zoom, scroll and search belong to each pane, by explicit request:
+    1.15.0 shipped a "Vincular" button that tied the first two, and it was
+    taken out."""
+    assert "Vincular" not in HTML
+    # The page strip and the zoom buttons come with the pane, not with the page.
+    tpl = HTML[HTML.index('<template id="pane-tpl">'):HTML.index("</template>")]
+    for part in ('class="page-strip"', 'class="zoom-group"'):
+        assert part in tpl
+        assert HTML.count(part) == 1, f"{part} exists outside the pane"
+    # `otherPane` is how one pane reaches the other. Opening a page, zooming and
+    # searching have no business calling it.
+    for start, end in (("async function loadPage(", "\n}\n"),
+                       ("(function setupVarSearch()", "\n})();\n"),
+                       ("(function setupZoom()", "\n})();\n")):
+        at = JS.index(start)
+        assert "otherPane(" not in JS[at:JS.index(end, at)], start
+
+
 def test_each_pane_scrolls_on_its_own():
-    """The scroll belongs to each pane and is never linked, not even with
-    "Vincular" on -- page and zoom are. The area around them must not scroll
-    either, or one wheel turn would move both drawings."""
+    """The area around the panes must not scroll, or one wheel turn would move
+    both drawings."""
     assert "overflow: auto" in _rule(".pane-view")
     assert "overflow: hidden" in _rule("#viewer")
     assert "addEventListener('scroll'" not in JS
 
 
-def test_the_page_strip_height_is_reserved_wherever_it_can_change():
-    """Focus moves on `mousedown` and the strip changes owner with it. When the
-    two GLEs wrap into a different number of rows the drawings slide between
-    press and release, and the click lands on another block."""
-    body = JS[JS.index("function reserveStrip()"):JS.index("function markPageButton()")]
-    assert "for (const p of shown)" in body
-    for where in ("function applyMeta(", "function closePane("):
-        start = JS.index(where)
-        assert "reserveStrip()" in JS[start:JS.index("\n}\n", start)], where
-    assert re.search(r"addEventListener\('resize', \(\) => \{ reserveStrip\(\)", JS)
-    # The note and search dots must not widen a button, or the reserved height
-    # is wrong the moment one lights up.
+def test_the_page_strip_of_a_pane_does_not_eat_the_drawing():
+    """A 41-page GLE wraps into many rows in half a screen: the strip has a
+    ceiling and scrolls. And its dots must not widen a button, or one search
+    adds a row and every block moves down."""
+    strip = _rule(".pane .page-strip")
+    assert "max-height" in strip and "overflow-y: auto" in strip
     assert "position: absolute" in _rule(
-        "body.two-panes #pages button::before, body.two-panes #pages button::after")
-    # Without this the spare row would stretch the buttons instead.
-    assert "align-content: flex-start" in _rule("#pages")
+        ".pane .page-strip button::before, .pane .page-strip button::after")
 
 
 def test_two_diagrams_on_one_relay_do_not_evict_each_others_bits():

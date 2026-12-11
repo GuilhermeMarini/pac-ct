@@ -25,7 +25,7 @@
   /* QUEBRA, nao rola. `overflow-x: auto` numa faixa de uma linha so' escondia
      as abas seguintes atras de uma barra de rolagem horizontal: com o teto em
      10 diagramas, metade deles ficava fora da tela e nada na faixa dizia que
-     havia mais. A faixa de paginas logo abaixo (`#pages`) sempre quebrou --
+     havia mais. A faixa de paginas logo abaixo (`.page-strip`) sempre quebrou --
      agora as duas se leem igual. A linha do grid e' `auto`, entao a faixa
      cresce em altura sozinha. O `nowrap` desce pro ITEM: a faixa quebra entre
      abas, nunca dentro do nome de uma. */
@@ -213,13 +213,17 @@
   .poll-ctl input::-webkit-outer-spin-button,
   .poll-ctl input::-webkit-inner-spin-button { appearance: none; margin: 0; }
   .poll-status { font-family: var(--mono); color: var(--text-2); }
-  #pages { grid-area: pages; display: flex; flex-wrap: wrap; align-content: flex-start; box-sizing: border-box; gap: 4px; padding: var(--s1); background: var(--surface-2); }
-  #pages button {
+  /* As abas de pagina sao do painel. Com um diagrama so' elas ocupam a largura
+     da tela, em `#pages`; lado a lado, cada painel leva as suas para dentro de
+     si e `#pages` fica vazio. */
+  #pages { grid-area: pages; }
+  .page-strip { display: flex; flex-wrap: wrap; gap: 4px; padding: var(--s1); background: var(--surface-2); }
+  .page-strip button {
     background: var(--surface-2); color: var(--text); border: 1px solid var(--border-ctl);
     padding: var(--s1) var(--s2); font-size: 11px; cursor: pointer; border-radius: var(--radius);
   }
-  #pages button:hover { background: var(--surface-3); }
-  #pages button.active { background: var(--accent-strong); border-color: var(--accent-strong); color: var(--accent-fg); }
+  .page-strip button:hover { background: var(--surface-3); }
+  .page-strip button.active { background: var(--accent-strong); border-color: var(--accent-strong); color: var(--accent-fg); }
   /* O leito e' do tema; o DESENHO nao muda -- continua branco, com moldura,
      como nas tres direcoes dos mockups. As classes de estado ao vivo
      (bit-1/bit-0/bit-unknown, connection) ficam como estao, mais abaixo. */
@@ -392,7 +396,9 @@
     background: #c79a00; color: #1a1a1a;
   }
   .tool-btn .tool-icon { width: 14px; height: 14px; display: inline-block; }
-  /* Grupo de zoom no header (mesma pegada visual do .tools-group) */
+  /* Grupo de zoom (mesma pegada visual do .tools-group). Um por painel: fica no
+     header com um diagrama so', e no cabecalho de cada painel com dois. */
+  #zoom-slot { display: contents; }
   .zoom-group {
     display: inline-flex; align-items: center; gap: 0;
     border: 1px solid var(--border-ctl); border-radius: var(--radius); overflow: hidden;
@@ -409,7 +415,7 @@
   }
   .zoom-btn:hover { background: var(--surface-3); }
   .zoom-btn:disabled { color: var(--text-3); cursor: default; background: var(--surface-2); }
-  #zoom-level {
+  .zoom-level {
     min-width: 46px; font-family: var(--mono); font-variant-numeric: tabular-nums;
   }
   .zoom-btn.active { background: var(--accent-strong); color: var(--accent-fg); }
@@ -472,10 +478,12 @@
 
   /* --- Dois diagramas lado a lado ---------------------------------------
      So' existe com `body.two-panes`; com um painel so' a tela e' a de sempre.
-     O cabecalho, a faixa de paginas e o painel de valores sao UM de cada, e
-     seguem o painel em foco -- a borda de cima diz qual e'. */
+     Paginas, zoom, rolagem e busca sao de cada painel. O cabecalho, as notas e
+     o painel de valores sao UM de cada, e seguem o painel em foco -- a borda de
+     cima diz qual e'. */
   .pane-head { display: none; }
   body.two-panes .pane-head {
+    --ctl-h: 22px;
     display: flex; align-items: center; gap: var(--s1); flex: 0 0 auto;
     padding: var(--s1) var(--s2); background: var(--surface);
     border-bottom: 1px solid var(--border-ctl); border-top: 3px solid transparent;
@@ -493,8 +501,8 @@
   .pane-dot[data-status="connecting"] { background: var(--warn); }
   .pane-dot[data-status="error"] { background: var(--err); }
   /* Quem encolhe primeiro quando falta largura: o texto de estado (que ja'
-     esta na bolinha), depois a lista de paginas, e o nome do rele por ultimo
-     -- e' ele que diz o que se esta comparando. */
+     esta na bolinha), e o nome do rele por ultimo -- e' ele que diz o que se
+     esta comparando. */
   .pane-who {
     font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     min-width: 6ch; flex: 0 1 auto;
@@ -511,15 +519,23 @@
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     min-width: 0; flex: 0 10 auto;
   }
-  .pane-head select, .pane-head button {
-    height: 22px; box-sizing: border-box; font: 500 11px/1 var(--sans);
+  .pane-close {
+    height: var(--ctl-h); min-width: 22px; box-sizing: border-box; flex: 0 0 auto;
+    padding: 0 var(--s1); font: 500 11px/1 var(--sans);
     background: var(--surface-2); color: var(--text);
     border: 1px solid var(--border-ctl); border-radius: var(--radius); cursor: pointer;
   }
-  .pane-head select { width: 150px; min-width: 70px; flex: 0 20 150px; padding: 0 var(--s1); }
-  .pane-head button { padding: 0 var(--s1); min-width: 22px; flex: 0 0 auto; }
-  .pane-head button:hover { background: var(--surface-3); }
-  .pane-head button:disabled { opacity: .4; cursor: default; }
+  .pane-close:hover { background: var(--surface-3); }
+  .pane-head .zoom-group { flex: 0 0 auto; }
+  .pane-head .zoom-group .tool-label { display: none; }
+  .pane-head .zoom-btn { padding: 0 var(--s1); min-width: 22px; }
+  .pane-head .zoom-btn:first-of-type { border-left: none; }
+  /* Um GLE de 41 paginas faz muitas linhas em meia tela. A faixa rola antes de
+     tomar o lugar do desenho. */
+  .pane .page-strip {
+    flex: 0 0 auto; max-height: 26vh; overflow-y: auto;
+    border-bottom: 1px solid var(--border-ctl);
+  }
 
   #pane-divider { display: none; }
   body.two-panes #pane-divider {
@@ -590,9 +606,6 @@
   }
   body.tab-drag #drag-ghost { display: block; }
 
-  #link-group { display: none; }
-  body.two-panes #link-group { display: inline-flex; }
-  #link-group .tool-btn.active { background: var(--accent-strong); color: var(--accent-fg); }
   /* De quem sao os valores ao lado. Com um diagrama so' o cabecalho ja diz. */
   #panel-who { display: none; }
   body.two-panes #panel-who {
@@ -718,30 +731,31 @@
   }
   .notes-tab.has-note .has-note-dot { visibility: visible; }
   /* Indicador no botao da pagina (nav superior) */
-  #pages button.has-note::after {
+  .page-strip button.has-note::after {
     content: ''; display: inline-block;
     width: 5px; height: 5px; border-radius: 50%;
     background: #c79a00; margin-left: 5px; vertical-align: middle;
   }
   /* Indicador de match da busca: dot ciano a esquerda do nome (nao colide
      com o dot amarelo de notas, que fica a direita via ::after). */
-  #pages button.has-search-hit {
+  .page-strip button.has-search-hit {
     border-color: #2bb6ff;
   }
-  #pages button.has-search-hit::before {
+  .page-strip button.has-search-hit::before {
     content: ''; display: inline-block;
     width: 5px; height: 5px; border-radius: 50%;
     background: #2bb6ff; margin-right: 5px; vertical-align: middle;
   }
-  /* Com dois paineis os pontos nao podem alargar o botao: a faixa quebraria em
-     outra linha conforme o painel em foco, e os desenhos pulariam no clique. */
-  body.two-panes #pages button { position: relative; }
-  body.two-panes #pages button::before, body.two-panes #pages button::after {
+  /* Num painel estreito as abas ja' quebram em varias linhas, e um ponto que
+     alargasse o botao criaria mais uma: o desenho pularia a cada busca e a cada
+     nota. Ali os pontos ficam no respiro do botao. */
+  .pane .page-strip button { position: relative; }
+  .pane .page-strip button::before, .pane .page-strip button::after {
     position: absolute; top: calc(50% - 2px); margin: 0;
   }
-  body.two-panes #pages button::before { left: 2px; }
-  body.two-panes #pages button::after { right: 2px; }
-  #pages button.active.has-search-hit {
+  .pane .page-strip button::before { left: 2px; }
+  .pane .page-strip button::after { right: 2px; }
+  .page-strip button.active.has-search-hit {
     /* mantem o azul do search-hit por cima do estilo .active */
     border-color: #2bb6ff;
   }
@@ -860,16 +874,6 @@
       <div id="var-search-dropdown" role="listbox" aria-label="Resultados"></div>
     </div>
     <span class="spacer"></span>
-    <!-- So' aparece com dois diagramas na tela. A rolagem fica de fora de
-         proposito: cada painel rola sozinho. -->
-    <div id="link-group" class="tools-group">
-      <span class="tool-label">Lado a lado</span>
-      <button id="link-toggle" class="tool-btn" type="button" aria-pressed="true"
-              title="Os dois painéis abrem a página de mesmo nome e usam o mesmo zoom. A rolagem é de cada um.">
-        <svg class="tool-icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.7" d="M6.5 9.5l3-3M7 4.6l1.6-1.6a3 3 0 0 1 4.3 4.3L11.3 9M9 11.4L7.4 13a3 3 0 0 1-4.3-4.3L4.7 7"/></svg>
-        <span>Vincular</span>
-      </button>
-    </div>
     <div id="vbsrc-group">
       <span class="tool-label">SCD</span>
       <button id="vbsrc-toggle" class="tool-btn" type="button" aria-pressed="false"
@@ -889,23 +893,12 @@
         <span>Marcador</span>
       </button>
     </div>
-    <div class="zoom-group" aria-label="Zoom do diagrama">
-      <span class="tool-label">Zoom</span>
-      <button id="zoom-out" class="zoom-btn" type="button"
-              title="Reduzir (tecla -)" aria-label="Reduzir">&minus;</button>
-      <button id="zoom-level" class="zoom-btn" type="button"
-              title="Ajustar página inteira a tela (tecla 0)" aria-label="Ajustar a tela">100%</button>
-      <button id="zoom-in" class="zoom-btn" type="button"
-              title="Ampliar (tecla +)" aria-label="Ampliar">+</button>
-      <button id="zoom-fit-width" class="zoom-btn" type="button"
-              title="Ajustar a largura (tecla 9)" aria-label="Ajustar a largura">&#x2194;</button>
-      <button id="zoom-fit-page" class="zoom-btn" type="button"
-              title="Página inteira na tela (tecla 0)" aria-label="Página inteira">&#x26F6;</button>
-    </div>
+    <!-- O zoom do painel, quando ha' um so' (ver `seatControls`). -->
+    <div id="zoom-slot"></div>
   </div>
 </header>
 <nav id="tabs" aria-label="Diagramas abertos"></nav>
-<nav id="pages"></nav>
+<div id="pages"></div>
 <main id="viewer">
   <div id="pane-divider" title="Arraste para redimensionar; duplo clique volta ao meio"></div>
   <div id="pane-drop" aria-hidden="true">
@@ -923,12 +916,23 @@
       <span class="pane-state"></span>
       <span class="spacer"></span>
       <span class="pane-note"></span>
-      <button type="button" data-act="prev" title="Página anterior" aria-label="Página anterior">&#x2039;</button>
-      <select title="Página deste painel" aria-label="Página deste painel"></select>
-      <button type="button" data-act="next" title="Próxima página" aria-label="Próxima página">&#x203A;</button>
-      <button type="button" data-act="close" aria-label="Fechar este painel"
+      <div class="zoom-group" role="group" aria-label="Zoom do diagrama">
+        <span class="tool-label">Zoom</span>
+        <button data-act="out" class="zoom-btn" type="button"
+                title="Reduzir (tecla -)" aria-label="Reduzir">&minus;</button>
+        <button data-act="level" class="zoom-btn zoom-level" type="button"
+                title="Ajustar página inteira a tela (tecla 0)" aria-label="Ajustar a tela">100%</button>
+        <button data-act="in" class="zoom-btn" type="button"
+                title="Ampliar (tecla +)" aria-label="Ampliar">+</button>
+        <button data-act="width" class="zoom-btn" type="button"
+                title="Ajustar a largura (tecla 9)" aria-label="Ajustar a largura">&#x2194;</button>
+        <button data-act="page" class="zoom-btn" type="button"
+                title="Página inteira na tela (tecla 0)" aria-label="Página inteira">&#x26F6;</button>
+      </div>
+      <button type="button" data-act="close" class="pane-close" aria-label="Fechar este painel"
               title="Fechar só este painel (o diagrama continua aberto na aba)">&times;</button>
     </div>
+    <nav class="page-strip" aria-label="Páginas do diagrama"></nav>
     <div class="pane-view"></div>
   </section>
 </template>
