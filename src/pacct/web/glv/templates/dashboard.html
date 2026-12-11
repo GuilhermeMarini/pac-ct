@@ -213,7 +213,7 @@
   .poll-ctl input::-webkit-outer-spin-button,
   .poll-ctl input::-webkit-inner-spin-button { appearance: none; margin: 0; }
   .poll-status { font-family: var(--mono); color: var(--text-2); }
-  #pages { grid-area: pages; display: flex; flex-wrap: wrap; gap: 4px; padding: var(--s1); background: var(--surface-2); }
+  #pages { grid-area: pages; display: flex; flex-wrap: wrap; align-content: flex-start; box-sizing: border-box; gap: 4px; padding: var(--s1); background: var(--surface-2); }
   #pages button {
     background: var(--surface-2); color: var(--text); border: 1px solid var(--border-ctl);
     padding: var(--s1) var(--s2); font-size: 11px; cursor: pointer; border-radius: var(--radius);
@@ -223,9 +223,20 @@
   /* O leito e' do tema; o DESENHO nao muda -- continua branco, com moldura,
      como nas tres direcoes dos mockups. As classes de estado ao vivo
      (bit-1/bit-0/bit-unknown, connection) ficam como estao, mais abaixo. */
+  /* `#viewer` e' a AREA do desenho, e mostra um painel ou dois lado a lado.
+     Quem rola e' cada `.pane-view`, e nunca a area: a rolagem de um painel e'
+     so' dele. O `padding`/`margin` zerados desfazem a regra que o shell dos
+     temas tem para `main`, que deixaria uma faixa em volta dos paineis. */
   #viewer {
-    grid-area: viewer;
-    padding: var(--s3); background: var(--viewer-bg); min-height: 400px;
+    grid-area: viewer; position: relative;
+    display: flex; min-width: 0; min-height: 400px; overflow: hidden;
+    padding: 0; margin: 0; max-width: none;
+  }
+  .pane { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+  .pane[hidden] { display: none; }
+  .pane-view {
+    flex: 1 1 0; min-height: 0;
+    padding: var(--s3); background: var(--viewer-bg);
     overflow: auto;
     /* Ancora do cartao da fonte dos VB, que e' posicionado sobre o desenho. */
     position: relative;
@@ -233,7 +244,7 @@
   }
   #viewer svg { background: #fefefe; border: 1px solid var(--border); }
   /* Zoom: a largura do SVG e uma % do container multiplicada pelo fator.
-     zoom 1 = ajustado a largura; acima disso o proprio #viewer (overflow:auto)
+     zoom 1 = ajustado a largura; acima disso o `.pane-view` (overflow:auto)
      vira a area de scroll/pan. height:auto preserva a proporcao. */
   #viewer svg {
     width: calc(100% * var(--gle-zoom)); height: auto;
@@ -459,6 +470,137 @@
   #vbsrc-legend .err { color: var(--warn); font-size: 10px; }
   #vbsrc-legend .note { color: var(--text-3); font-size: 10px; }
 
+  /* --- Dois diagramas lado a lado ---------------------------------------
+     So' existe com `body.two-panes`; com um painel so' a tela e' a de sempre.
+     O cabecalho, a faixa de paginas e o painel de valores sao UM de cada, e
+     seguem o painel em foco -- a borda de cima diz qual e'. */
+  .pane-head { display: none; }
+  body.two-panes .pane-head {
+    display: flex; align-items: center; gap: var(--s1); flex: 0 0 auto;
+    padding: var(--s1) var(--s2); background: var(--surface);
+    border-bottom: 1px solid var(--border-ctl); border-top: 3px solid transparent;
+    font-size: 11px; cursor: grab; user-select: none; -webkit-user-select: none;
+    /* Sem isto o navegador toma o gesto do toque para rolar a pagina e o
+       arrasto morre num `pointercancel`. */
+    touch-action: none;
+  }
+  body.two-panes .pane.focus .pane-head {
+    border-top-color: var(--accent-strong); background: var(--surface-2);
+  }
+  body.two-panes .pane:not(.focus) .pane-who { color: var(--text-2); }
+  .pane-dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 8px; background: var(--text-3); }
+  .pane-dot[data-status="live"] { background: var(--ok); }
+  .pane-dot[data-status="connecting"] { background: var(--warn); }
+  .pane-dot[data-status="error"] { background: var(--err); }
+  /* Quem encolhe primeiro quando falta largura: o texto de estado (que ja'
+     esta na bolinha), depois a lista de paginas, e o nome do rele por ultimo
+     -- e' ele que diz o que se esta comparando. */
+  .pane-who {
+    font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    min-width: 6ch; flex: 0 1 auto;
+  }
+  .pane-state {
+    font-family: var(--mono); font-size: 10px; color: var(--text-3);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    min-width: 0; flex: 0 1000 auto;
+  }
+  .pane-state.error { color: var(--err); }
+  .pane-head .spacer { flex: 1 1 auto; }
+  .pane-note {
+    font-size: 10px; color: var(--warn);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    min-width: 0; flex: 0 10 auto;
+  }
+  .pane-head select, .pane-head button {
+    height: 22px; box-sizing: border-box; font: 500 11px/1 var(--sans);
+    background: var(--surface-2); color: var(--text);
+    border: 1px solid var(--border-ctl); border-radius: var(--radius); cursor: pointer;
+  }
+  .pane-head select { width: 150px; min-width: 70px; flex: 0 20 150px; padding: 0 var(--s1); }
+  .pane-head button { padding: 0 var(--s1); min-width: 22px; flex: 0 0 auto; }
+  .pane-head button:hover { background: var(--surface-3); }
+  .pane-head button:disabled { opacity: .4; cursor: default; }
+
+  #pane-divider { display: none; }
+  body.two-panes #pane-divider {
+    display: block; order: 1; flex: 0 0 7px; position: relative;
+    background: var(--border-ctl); cursor: col-resize; touch-action: none;
+  }
+  #pane-divider::after {
+    content: ''; position: absolute; left: 2px; right: 2px;
+    top: calc(50% - 16px); height: 32px;
+    border-left: 1px solid var(--text-3); border-right: 1px solid var(--text-3);
+  }
+  #pane-divider:hover, #pane-divider.on { background: var(--accent-strong); }
+
+  /* Na faixa de abas: a do painel em foco continua cheia; a que esta no outro
+     painel ganha a moldura. O retangulo diz de que LADO cada uma esta. */
+  #tabs .tab { touch-action: none; }
+  #tabs .tab.shown {
+    border-color: var(--accent-strong); box-shadow: inset 0 -3px 0 var(--accent-strong);
+  }
+  #tabs .tab .side {
+    display: inline-block; width: 13px; height: 9px; flex: 0 0 13px;
+    box-sizing: border-box; border: 1px solid currentColor;
+  }
+  #tabs .tab .side.left { background: linear-gradient(90deg, currentColor 50%, transparent 50%); }
+  #tabs .tab .side.right { background: linear-gradient(90deg, transparent 50%, currentColor 50%); }
+  #tabs .tab .beside {
+    background: none; border: none; color: inherit; cursor: pointer;
+    padding: 0 1px; opacity: .55; line-height: 0;
+  }
+  #tabs .tab .beside:hover, #tabs .tab .beside:focus-visible { opacity: 1; }
+  #tabs .tab.dragging { opacity: .45; }
+
+  /* Onde soltar. Cobre o desenho inteiro, e cada metade diz o que VAI
+     acontecer ali -- abrir, substituir ou trocar os lados. */
+  #pane-drop {
+    position: absolute; inset: 0; z-index: 20; display: none;
+    gap: var(--s2); padding: var(--s2);
+  }
+  body.tab-drag #pane-drop { display: flex; }
+  body.tab-drag, body.tab-drag * {
+    cursor: grabbing !important; user-select: none; -webkit-user-select: none;
+  }
+  .drop-zone {
+    flex: 1 1 0; display: flex; align-items: center; justify-content: center;
+    border: 2px dashed var(--border-strong); border-radius: var(--radius);
+    background: color-mix(in srgb, var(--surface) 55%, transparent);
+  }
+  .drop-zone .msg {
+    max-width: 80%; padding: var(--s2) var(--s3); text-align: center;
+    background: var(--surface); color: var(--text-2);
+    border: 1px solid var(--border-ctl); border-radius: var(--radius); font-size: 12px;
+  }
+  .drop-zone .msg b { display: block; font-size: 13px; color: var(--text); }
+  .drop-zone.over {
+    border: 2px solid var(--accent-strong);
+    background: color-mix(in srgb, var(--accent-strong) 22%, transparent);
+  }
+  .drop-zone.over .msg {
+    background: var(--accent-strong); border-color: var(--accent-strong); color: var(--accent-fg);
+  }
+  .drop-zone.over .msg b { color: var(--accent-fg); }
+  #drag-ghost {
+    position: fixed; z-index: 90; display: none; pointer-events: none;
+    transform: translate(10px, 8px);
+    padding: var(--s1) var(--s2); border-radius: var(--radius);
+    background: var(--accent-strong); color: var(--accent-fg);
+    font: 600 11px/1.4 var(--sans); box-shadow: 0 6px 18px rgba(0,0,0,.3);
+  }
+  body.tab-drag #drag-ghost { display: block; }
+
+  #link-group { display: none; }
+  body.two-panes #link-group { display: inline-flex; }
+  #link-group .tool-btn.active { background: var(--accent-strong); color: var(--accent-fg); }
+  /* De quem sao os valores ao lado. Com um diagrama so' o cabecalho ja diz. */
+  #panel-who { display: none; }
+  body.two-panes #panel-who {
+    display: block; font: 600 11px/1.3 var(--sans); overflow-wrap: anywhere;
+    padding-bottom: var(--s1); margin-bottom: var(--s2);
+    border-bottom: 1px solid var(--border-ctl);
+  }
+
   body.tool-highlight #viewer { cursor: crosshair; }
   body.tool-highlight #viewer svg .symbol-grp,
   body.tool-highlight #viewer svg .gate-grp,
@@ -591,6 +733,14 @@
     width: 5px; height: 5px; border-radius: 50%;
     background: #2bb6ff; margin-right: 5px; vertical-align: middle;
   }
+  /* Com dois paineis os pontos nao podem alargar o botao: a faixa quebraria em
+     outra linha conforme o painel em foco, e os desenhos pulariam no clique. */
+  body.two-panes #pages button { position: relative; }
+  body.two-panes #pages button::before, body.two-panes #pages button::after {
+    position: absolute; top: calc(50% - 2px); margin: 0;
+  }
+  body.two-panes #pages button::before { left: 2px; }
+  body.two-panes #pages button::after { right: 2px; }
   #pages button.active.has-search-hit {
     /* mantem o azul do search-hit por cima do estilo .active */
     border-color: #2bb6ff;
@@ -710,6 +860,16 @@
       <div id="var-search-dropdown" role="listbox" aria-label="Resultados"></div>
     </div>
     <span class="spacer"></span>
+    <!-- So' aparece com dois diagramas na tela. A rolagem fica de fora de
+         proposito: cada painel rola sozinho. -->
+    <div id="link-group" class="tools-group">
+      <span class="tool-label">Lado a lado</span>
+      <button id="link-toggle" class="tool-btn" type="button" aria-pressed="true"
+              title="Os dois painéis abrem a página de mesmo nome e usam o mesmo zoom. A rolagem é de cada um.">
+        <svg class="tool-icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.7" d="M6.5 9.5l3-3M7 4.6l1.6-1.6a3 3 0 0 1 4.3 4.3L11.3 9M9 11.4L7.4 13a3 3 0 0 1-4.3-4.3L4.7 7"/></svg>
+        <span>Vincular</span>
+      </button>
+    </div>
     <div id="vbsrc-group">
       <span class="tool-label">SCD</span>
       <button id="vbsrc-toggle" class="tool-btn" type="button" aria-pressed="false"
@@ -746,8 +906,35 @@
 </header>
 <nav id="tabs" aria-label="Diagramas abertos"></nav>
 <nav id="pages"></nav>
-<main id="viewer"></main>
+<main id="viewer">
+  <div id="pane-divider" title="Arraste para redimensionar; duplo clique volta ao meio"></div>
+  <div id="pane-drop" aria-hidden="true">
+    <div class="drop-zone"><div class="msg"><b></b><span></span></div></div>
+    <div class="drop-zone"><div class="msg"><b></b><span></span></div></div>
+  </div>
+</main>
+<!-- Um painel. O JS faz dois a partir daqui; o segundo fica escondido ate'
+     alguem pedir um diagrama ao lado do outro. -->
+<template id="pane-tpl">
+  <section class="pane" hidden>
+    <div class="pane-head" title="Arraste para trocar de lado">
+      <span class="pane-dot"></span>
+      <span class="pane-who"></span>
+      <span class="pane-state"></span>
+      <span class="spacer"></span>
+      <span class="pane-note"></span>
+      <button type="button" data-act="prev" title="Página anterior" aria-label="Página anterior">&#x2039;</button>
+      <select title="Página deste painel" aria-label="Página deste painel"></select>
+      <button type="button" data-act="next" title="Próxima página" aria-label="Próxima página">&#x203A;</button>
+      <button type="button" data-act="close" aria-label="Fechar este painel"
+              title="Fechar só este painel (o diagrama continua aberto na aba)">&times;</button>
+    </div>
+    <div class="pane-view"></div>
+  </section>
+</template>
+<div id="drag-ghost" aria-hidden="true"></div>
 <aside id="values-panel">
+  <div id="panel-who"></div>
   <section>
     <h3>Legenda</h3>
     <div class="legend-row"><span class="legend-swatch" style="background:#6fdc6f; border:1px solid #1a6a1a"></span> Ativo (1)</div>
