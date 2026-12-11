@@ -26,9 +26,12 @@ let TABS = BOOT.diagrams || [];
 //
 // A area de desenho mostra um diagrama ou dois lado a lado. Tudo o que antes
 // era uma variavel solta desta tela -- o diagrama ativo, a pagina, a ultima
-// leitura, o stream, o modelo compilado, o zoom -- e' de UM desenho, e entao
-// mora no painel. O que e' um so' na tela (cabecalho, faixa de paginas, painel
-// de valores, notas) segue `cur`, o painel em foco.
+// leitura, o stream, o modelo compilado, o zoom, a faixa de paginas, a busca --
+// e' de UM desenho, e entao mora no painel. O que e' um so' na tela (cabecalho,
+// painel de valores, notas) segue `cur`, o painel em foco.
+//
+// Nada liga um painel ao outro: pagina, zoom, rolagem e busca de um nunca mexem
+// no desenho do outro. Ja' houve um "Vincular" (1.15.0) e ele saiu a pedido.
 //
 // O mesmo diagrama nunca esta nos dois: o servidor guarda UMA pagina aberta
 // por diagrama (`GlvDiagram.open_page`) e um conjunto de bits pedidos por
@@ -46,16 +49,19 @@ function makePane() {
     view: q('.pane-view'),
     head: {
       el: q('.pane-head'), dot: q('.pane-dot'), who: q('.pane-who'),
-      state: q('.pane-state'), note: q('.pane-note'), pick: q('select'),
-      prev: q('[data-act="prev"]'), next: q('[data-act="next"]'),
+      state: q('.pane-state'), note: q('.pane-note'),
       close: q('[data-act="close"]'),
-      pages: null,         // a lista que o <select> mostra agora
     },
+    // As abas de pagina e os botoes de zoom. Com um painel so' eles ficam no
+    // cabecalho da tela, e com dois, cada um no seu painel (ver `seatControls`).
+    strip: q('.page-strip'),
+    zoomBox: q('.zoom-group'),
     diagram: null,
     relay: '', gle: '',
     pages: [],             // [[nome, safe_id], ...]
     varIndex: {},          // {NAME_UPPER: {kind:'bit'|'analog', pages:[safe,...]}}
     page: '',
+    noted: new Set(),      // safe_id das paginas com nota
     // O ritmo de leitura e' do diagrama. `scanMode` decide se o controle de
     // periodo existe (so' no MMS -- ver diagram.py:set_interval_ms, telnet nao
     // tem piso proprio pra isto mexer); `periodNotice` guarda o "adiado"/
@@ -75,17 +81,24 @@ function makePane() {
     polling: false,
     zoom: 1, mode: 'page', // ver setupZoom
     vb: {on: false, data: null, connected: false, touched: []},
-    hits: 0,               // ocorrencias da busca no desenho deste painel
+    search: noSearch(),
     openSeq: 0, pageSeq: 0,// descartam uma resposta que chegou depois da seguinte
   };
 }
 
 function noValues() { return { digitals: {}, analogs: {}, ts: 0, error: '' }; }
 
+// A busca de um painel: o termo, as ocorrencias na pagina aberta ({el, name,
+// kind}), em qual delas ele esta, quantas ha' em outras paginas, e quais paginas
+// tem alguma (na ordem da faixa). `pending` = 'first' | 'last': qual delas focar
+// depois de uma troca de pagina feita pelas setas.
+function noSearch() {
+  return { query: '', hits: [], at: -1, others: 0, pages: [], pending: null, timer: null };
+}
+
 const panes = [makePane(), makePane()];
 let shown = [panes[0]];    // os que estao na tela, da esquerda para a direita
 let cur = panes[0];        // o painel em foco
-let linked = true;         // "Vincular": mesma pagina e mesmo zoom nos dois
 let splitRatio = 0.5;      // a fatia do painel da esquerda
 let lastSeen = null;       // o ultimo diagrama que saiu da tela
 
@@ -143,9 +156,7 @@ const pollStatus = document.getElementById('poll-status');
 const PAGE_CACHE_MAX = 12;
 const pageSvgCache = new Map();
 
-// `opts.linked` = esta troca veio do painel ao lado, e nao volta para ele.
-async function loadPage(p, safeId, opts) {
-  if (!(opts && opts.linked)) followPage(p, safeId);
+async function loadPage(p, safeId) {
   const id = p.diagram;
   const my = ++p.pageSeq;
   const key = `${id}|${safeId}`;
@@ -190,14 +201,9 @@ async function loadPage(p, safeId, opts) {
   applyValues(p, p.values);
   applyGroupState(p);
   applyHighlights(p);
-  renderPaneHead(p);
-  if (p === cur) {
-    markPageButton();
-    if (notesCtl) notesCtl.onPageChange(safeId);
-    varSearch.reapply();
-  } else {
-    varSearch.repaintOther();
-  }
+  markPageButton(p);
+  if (p === cur && notesCtl) notesCtl.onPageChange(safeId);
+  varSearch.reapply(p);
   // Depois dos valores: a tinta de auditoria escreve por cima das classes de
   // estado, e um `applyValues` posterior a apagaria.
   if (vbSourceCtl) vbSourceCtl.onPageChange(p);
@@ -220,44 +226,19 @@ async function loadPage(p, safeId, opts) {
   const dropdown = document.getElementById('var-search-dropdown');
   if (!input) return;
 
-  // `cur.pages` so' e' preenchido por applyMeta(), DEPOIS deste IIFE, e muda
-  // com o painel em foco -- entao nada aqui pode virar snapshot: le-se sempre
-  // a lista viva do diagrama em foco.
-  //
-  // Com dois diagramas na tela a busca pinta os DOIS e conta os dois; as setas,
-  // a lista de paginas e o salto para a pagina seguinte sao do painel em foco.
-  function pageName(safe) { return pageNameIn(cur, safe); }
-
-  // Ordem global das paginas -- usada pra decidir qual e a "proxima pagina
-  // com matches" na navegacao cross-page.
-  function pageOrder() { return cur.pages.map(([, safe]) => safe); }
-
-  let lastQuery = '';
-  let currentHits = [];   // [{el, name, kind}] sobre a página atual
-  let currentIdx = -1;
-  let debounceTimer = null;
-  // Set ordenado (pela ordem de `pages`) das paginas que tem matches pra
-  // query atual. Recalculado em todo run() a partir do `varIndex`.
-  let pagesWithHits = [];
-  // Sinaliza ao proximo run() pra focar o ULTIMO hit (em vez do primeiro)
-  // -- usado quando o usuario navega "pra tras" cruzando paginas.
-  let pendingFocus = null;  // 'first' | 'last' | null
-
-  function clearHighlights() {
-    document.querySelectorAll('#viewer svg .search-hit').forEach(n => n.remove());
-    currentHits = [];
-    currentIdx = -1;
+  // Cada painel tem a sua busca (`p.search`): procurar num desenho nao pinta
+  // nem conta nada no do lado. O campo do cabecalho e' o do painel em foco, e
+  // mostra o termo dele -- ver `onFocus`.
+  function clearHighlights(p) {
+    p.view.querySelectorAll('.search-hit').forEach(n => n.remove());
+    p.search.hits = [];
+    p.search.at = -1;
   }
 
   // Pinta/desmarca o dot ciano nos botoes das paginas que tem matches.
-  function clearTabHighlights() {
-    document.querySelectorAll('#pages button.has-search-hit')
-      .forEach(b => b.classList.remove('has-search-hit'));
-  }
-  function applyTabHighlights(pageSet) {
-    document.querySelectorAll('#pages button').forEach(b => {
-      const pg = b.getAttribute('data-page');
-      b.classList.toggle('has-search-hit', pageSet.has(pg));
+  function markPages(p, pageSet) {
+    p.strip.querySelectorAll('button').forEach(b => {
+      b.classList.toggle('has-search-hit', pageSet.has(b.getAttribute('data-page')));
     });
   }
 
@@ -317,14 +298,14 @@ async function loadPage(p, safeId, opts) {
   // Walk no `varIndex` uma vez so. Retorna:
   //   pages  -> Set de safe_page_ids com qualquer match (inclui a atual)
   //   others -> [{name, page, kind}] pro dropdown (exclui a atual)
-  function computeIndexMatches(q) {
+  function computeIndexMatches(p, q) {
     const out = { pages: new Set(), others: [] };
     if (!q) return out;
-    for (const [name, ent] of Object.entries(cur.varIndex)) {
+    for (const [name, ent] of Object.entries(p.varIndex)) {
       if (!matchesQuery(name, q)) continue;
       for (const pg of ent.pages) {
         out.pages.add(pg);
-        if (pg !== cur.page) {
+        if (pg !== p.page) {
           out.others.push({ name, page: pg, kind: ent.kind });
         }
       }
@@ -334,25 +315,15 @@ async function loadPage(p, safeId, opts) {
     return out;
   }
 
-  // Lista ordenada (pela ordem de `pages`) das paginas que tem matches.
-  // Usada pra calcular "proxima pagina" na navegacao com setas.
-  function orderedPagesWithHits(pageSet) {
-    return pageOrder().filter(safe => pageSet.has(safe));
-  }
-
   // `still`: marca sem rolar. Clicar no outro painel muda o foco, e o desenho
   // que a pessoa acabou de clicar nao pode sair andando debaixo do cursor.
-  function focusHit(i, still) {
-    if (!currentHits.length) return;
-    // Desmarca anterior
-    currentHits.forEach(h => {
-      const overlay = h.el.querySelector(':scope > .search-hit');
-      if (overlay) overlay.classList.remove('current');
-    });
-    // Normaliza indice
-    const n = currentHits.length;
-    currentIdx = ((i % n) + n) % n;
-    const target = currentHits[currentIdx];
+  function focusHit(p, i, still) {
+    const n = p.search.hits.length;
+    if (!n) return;
+    p.view.querySelectorAll('.search-hit.current')
+      .forEach(o => o.classList.remove('current'));
+    p.search.at = ((i % n) + n) % n;
+    const target = p.search.hits[p.search.at];
     const overlay = target.el.querySelector(':scope > .search-hit');
     if (overlay) overlay.classList.add('current');
     // Centraliza no viewport (smooth)
@@ -364,24 +335,11 @@ async function loadPage(p, safeId, opts) {
     updateCounter();
   }
 
-  // Lado a lado, uma contagem por painel, na posicao em que ele esta na tela.
-  function setCount(text, title) {
-    const q = otherPane(cur);
-    if (q) {
-      const left = shown[0] === cur;
-      text = left ? `${text} | ${q.hits}` : `${q.hits} | ${text}`;
-      title += `; ${q.hits} no painel da ${left ? 'direita' : 'esquerda'}`;
-    }
-    countEl.textContent = text;
-    countEl.title = title;
-  }
-
   function updateCounter() {
-    const n = currentHits.length;
-    const other = parseInt(countEl.dataset.other || '0', 10);
-    const totalGlobal = n + other;
-    const beside = otherPane(cur) ? otherPane(cur).hits : 0;
-    if (!input.value.trim()) {
+    const { query, hits, at, others } = cur.search;
+    const n = hits.length;
+    const total = n + others;
+    if (!query.trim()) {
       countEl.textContent = '-';
       countEl.title = '';
       countEl.classList.remove('has-hits', 'no-hits');
@@ -389,32 +347,33 @@ async function loadPage(p, safeId, opts) {
       return;
     }
     if (n === 0) {
-      setCount(other > 0 ? `0 +${other}` : '0', other > 0
-        ? `Nenhum match na página atual; ${other} em outras páginas (setas pulam pra la)`
-        : 'Nada encontrado');
+      countEl.textContent = others > 0 ? `0 +${others}` : '0';
+      countEl.title = others > 0
+        ? `Nenhum match na página atual; ${others} em outras páginas (setas pulam pra la)`
+        : 'Nada encontrado';
       countEl.classList.remove('has-hits');
-      countEl.classList.toggle('no-hits', other === 0 && !beside);
+      countEl.classList.toggle('no-hits', others === 0);
       // Enquanto houver QUALQUER match (mesmo em outra pagina), as setas
       // podem pular pra la -- entao mantemos prev/next habilitados.
-      btnPrev.disabled = btnNext.disabled = (totalGlobal === 0);
+      btnPrev.disabled = btnNext.disabled = (total === 0);
       return;
     }
-    const pos = currentIdx >= 0 ? (currentIdx + 1) : 1;
-    setCount(other > 0 ? `${pos}/${n} +${other}` : `${pos}/${n}`, other > 0
-      ? `${n} na página, ${other} em outras (setas atravessam páginas)`
-      : `${n} match(es) na página`);
+    const pos = at >= 0 ? (at + 1) : 1;
+    countEl.textContent = others > 0 ? `${pos}/${n} +${others}` : `${pos}/${n}`;
+    countEl.title = others > 0
+      ? `${n} na página, ${others} em outras (setas atravessam páginas)`
+      : `${n} match(es) na página`;
     countEl.classList.add('has-hits');
     countEl.classList.remove('no-hits');
     // Habilitado se ha mais de 1 match global (entao setas podem avancar
     // pra dentro da pagina OU pular pra outra pagina).
-    btnPrev.disabled = btnNext.disabled = (totalGlobal < 2);
+    btnPrev.disabled = btnNext.disabled = (total < 2);
   }
 
   function renderDropdown(otherHits) {
     if (!otherHits.length) {
       // So mostra dropdown se nao tem nada na pagina atual tambem
-      const q = otherPane(cur);
-      if (!currentHits.length && !(q && q.hits) && input.value.trim()) {
+      if (!cur.search.hits.length && input.value.trim()) {
         dropdown.innerHTML = '<div class="vs-empty">Nada encontrado</div>';
         dropdown.classList.add('open');
       } else {
@@ -426,7 +385,7 @@ async function loadPage(p, safeId, opts) {
     const parts = [];
     parts.push(`<div class="vs-section">Outras páginas (${otherHits.length})</div>`);
     for (const row of otherHits.slice(0, 50)) {
-      const pname = pageName(row.page);
+      const pname = pageNameIn(cur, row.page);
       const tag = row.kind === 'analog' ? 'analog' : 'bit';
       parts.push(
         `<div class="vs-row" data-page="${row.page}" data-name="${row.name}">` +
@@ -449,120 +408,93 @@ async function loadPage(p, safeId, opts) {
     }[c]));
   }
 
-  // O painel que NAO esta em foco: so' pinta e conta, sem mexer na rolagem.
-  function paintOther(q) {
-    const p = otherPane(cur);
-    if (!p) return;
-    p.view.querySelectorAll('.search-hit').forEach(n => n.remove());
-    const hits = findPageHits(p, q);
-    hits.forEach(h => paintHit(h.el));
-    p.hits = hits.length;
-  }
-
-  function run(opts) {
+  function run(p, opts) {
     opts = opts || {};
-    const q = input.value.trim().toLowerCase();
-    lastQuery = q;
-    clearHighlights();
-    paintOther(q);
+    const s = p.search;
+    const q = s.query.trim().toLowerCase();
+    const was = s.at;
+    clearHighlights(p);
     if (!q) {
-      countEl.dataset.other = '0';
-      pagesWithHits = [];
-      pendingFocus = null;
-      clearTabHighlights();
+      s.others = 0;
+      s.pages = [];
+      s.pending = null;
+      markPages(p, new Set());
+      if (p !== cur) return;
       dropdown.classList.remove('open');
       updateCounter();
       return;
     }
     // Walk no `varIndex` uma vez so (rows pro dropdown + paginas com hits)
-    const idx = computeIndexMatches(q);
-    pagesWithHits = orderedPagesWithHits(idx.pages);
-    applyTabHighlights(idx.pages);
+    const idx = computeIndexMatches(p, q);
+    s.pages = p.pages.map(([, safe]) => safe).filter(safe => idx.pages.has(safe));
+    markPages(p, idx.pages);
     // Hits na pagina atual (pinta overlays cyan)
-    const hits = findPageHits(cur, q);
-    hits.forEach(h => paintHit(h.el));
-    currentHits = hits;
-    countEl.dataset.other = String(idx.others.length);
+    s.hits = findPageHits(p, q);
+    s.hits.forEach(h => paintHit(h.el));
+    s.others = idx.others.length;
     // Em reapply (apos troca de pagina disparada por click no dropdown ou
     // navegacao cross-page com setas), nao re-abre o dropdown -- o usuario
     // acabou de escolher onde ir.
-    if (opts.suppressDropdown) {
-      dropdown.classList.remove('open');
-    } else {
-      renderDropdown(idx.others);
+    if (p === cur) {
+      if (opts.suppressDropdown) dropdown.classList.remove('open');
+      else renderDropdown(idx.others);
     }
-    if (currentHits.length) {
-      // Decide indice inicial: 'last' quando viemos de Shift+Enter cruzando
-      // paginas pra tras; 'first' (default) caso contrario.
-      let initial = 0;
-      if (pendingFocus === 'last') {
-        initial = currentHits.length - 1;
-      } else if (opts.preserveIdx && currentIdx >= 0) {
-        initial = Math.min(currentIdx, currentHits.length - 1);
-      }
-      pendingFocus = null;
-      focusHit(initial, opts.still);
-    } else {
-      pendingFocus = null;
-      updateCounter();
-    }
+    // Decide indice inicial: 'last' quando viemos de Shift+Enter cruzando
+    // paginas pra tras; 'first' (default) caso contrario.
+    let first = 0;
+    if (s.pending === 'last') first = s.hits.length - 1;
+    else if (opts.still && was >= 0) first = Math.min(was, s.hits.length - 1);
+    s.pending = null;
+    if (s.hits.length) focusHit(p, first, opts.still);
+    else updateCounter();
   }
 
   // Pula pra uma pagina especifica e marca como deve focar o primeiro ou o
   // ultimo hit apos o re-paint. Usado pela navegacao cross-page.
   function jumpToPage(safe, focus) {
-    pendingFocus = focus;     // 'first' | 'last'
-    // loadPage e async (fetch + innerHTML + reapply); pendingFocus persiste
+    cur.search.pending = focus;     // 'first' | 'last'
+    // loadPage e async (fetch + innerHTML + reapply); `pending` persiste
     // ate run() le-lo no proximo reapply.
     loadPage(cur, safe);
   }
 
-  // Proximo match na ordem global (avanca dentro da pagina, depois pula pra
-  // proxima pagina com matches; faz wrap no fim).
-  function goNext() {
-    if (currentHits.length && currentIdx + 1 < currentHits.length) {
-      focusHit(currentIdx + 1);
+  // Match seguinte (+1) ou anterior (-1) na ordem global: anda dentro da
+  // pagina, depois pula pra proxima pagina com matches; faz wrap no fim.
+  function step(d) {
+    const { hits, at, pages } = cur.search;
+    if (hits.length && at + d >= 0 && at + d < hits.length) {
+      focusHit(cur, at + d);
       return;
     }
-    if (pagesWithHits.length === 0) return;
-    if (pagesWithHits.length === 1 && pagesWithHits[0] === cur.page) {
-      // So essa pagina tem matches -- wrap local pro inicio
-      if (currentHits.length) focusHit(0);
+    if (pages.length === 0) return;
+    const edge = d > 0 ? 0 : hits.length - 1;
+    if (pages.length === 1 && pages[0] === cur.page) {
+      focusHit(cur, edge);            // So essa pagina tem matches -- wrap local
       return;
     }
-    const i = pagesWithHits.indexOf(cur.page);
-    // Se a pagina atual nao tem matches (i === -1), comeca do indice 0;
-    // senao avanca pra proxima, com wrap.
-    const next = (i === -1)
-      ? pagesWithHits[0]
-      : pagesWithHits[(i + 1) % pagesWithHits.length];
-    jumpToPage(next, 'first');
+    const i = pages.indexOf(cur.page);
+    // Se a pagina atual nao tem matches (i === -1), comeca da ponta.
+    const next = i === -1 ? (d > 0 ? 0 : pages.length - 1)
+                          : (i + d + pages.length) % pages.length;
+    jumpToPage(pages[next], d > 0 ? 'first' : 'last');
   }
+  const goNext = () => step(1);
+  const goPrev = () => step(-1);
 
-  // Match anterior na ordem global (espelho de goNext).
-  function goPrev() {
-    if (currentHits.length && currentIdx > 0) {
-      focusHit(currentIdx - 1);
-      return;
-    }
-    if (pagesWithHits.length === 0) return;
-    if (pagesWithHits.length === 1 && pagesWithHits[0] === cur.page) {
-      if (currentHits.length) focusHit(currentHits.length - 1);
-      return;
-    }
-    const i = pagesWithHits.indexOf(cur.page);
-    const prev = (i === -1)
-      ? pagesWithHits[pagesWithHits.length - 1]
-      : pagesWithHits[(i - 1 + pagesWithHits.length) % pagesWithHits.length];
-    jumpToPage(prev, 'last');
+  // O termo e' do painel ja' ao digitar, e a espera e' dele: quem clicar no
+  // outro painel dentro dos 80 ms nao leva o termo junto.
+  input.addEventListener('input', () => {
+    const p = cur;
+    p.search.query = input.value;
+    clearTimeout(p.search.timer);
+    p.search.timer = setTimeout(() => run(p), 80);
+  });
+  function clearQuery() {
+    input.value = '';
+    cur.search.query = '';
+    clearTimeout(cur.search.timer);
+    run(cur);
   }
-
-  function scheduleRun() {
-    if (debounceTimer) clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(() => { debounceTimer = null; run(); }, 80);
-  }
-
-  input.addEventListener('input', scheduleRun);
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
@@ -575,16 +507,14 @@ async function loadPage(p, safeId, opts) {
       goPrev();
     } else if (e.key === 'Escape') {
       e.preventDefault();
-      input.value = '';
-      run();
+      clearQuery();
       input.blur();
     }
   });
   btnNext.addEventListener('click', () => goNext());
   btnPrev.addEventListener('click', () => goPrev());
   btnClear.addEventListener('click', () => {
-    input.value = '';
-    run();
+    clearQuery();
     input.focus();
   });
 
@@ -607,7 +537,7 @@ async function loadPage(p, safeId, opts) {
   input.addEventListener('focus', () => {
     if (input.value.trim()) {
       // re-mostra dropdown se ha resultados off-page
-      renderDropdown(computeIndexMatches(input.value.trim().toLowerCase()).others);
+      renderDropdown(computeIndexMatches(cur, input.value.trim().toLowerCase()).others);
     }
   });
 
@@ -625,22 +555,18 @@ async function loadPage(p, safeId, opts) {
 
   // API publica pro loadPage()
   varSearch = {
-    reapply() {
-      if (!input.value.trim()) return;
-      // Re-roda a busca na nova pagina; suprime o dropdown porque o usuario
-      // acabou de escolher pra onde ir (ou veio de outro caminho).
-      run({ suppressDropdown: true });
+    // Re-roda a busca de `p` na pagina nova; suprime o dropdown porque o
+    // usuario acabou de escolher pra onde ir (ou veio de outro caminho).
+    reapply(p) {
+      if (p.search.query.trim()) run(p, { suppressDropdown: true, still: p !== cur });
     },
-    // O foco mudou de painel: as setas e a contagem passam a ser do outro, e
-    // nenhum dos dois desenhos rola por causa disso.
-    onFocus() { run({ suppressDropdown: true, still: true }); },
-    // So' o desenho do painel ao lado mudou. Nao passa por `run()`: com os
-    // dois vinculados este desenho chega ANTES do painel em foco, e o `run()`
-    // gastaria nele o `pendingFocus` de quem esta navegando pelas setas.
-    repaintOther() {
-      if (!input.value.trim()) return;
-      paintOther(input.value.trim().toLowerCase());
-      updateCounter();
+    // O foco mudou de painel: o campo passa a mostrar o termo dele, e o desenho
+    // nao rola por causa disso.
+    onFocus() {
+      input.value = cur.search.query;
+      // Sem pagina ainda (diagrama abrindo), quem pinta e' o `reapply`.
+      if (cur.page) run(cur, { suppressDropdown: true, still: true });
+      else updateCounter();
     },
   };
 })();
@@ -705,6 +631,27 @@ document.getElementById('viewer').addEventListener('click', async (e) => {
 // =============================================================================
 let notesCtl = null;  // expose para hooks externos (page-switch)
 
+// O ponto amarelo na aba das paginas que tem nota. E' de cada painel, e o
+// editor so' conhece as notas do que esta em foco: as do outro vem por aqui.
+function setNoted(p, notes) {
+  p.noted = new Set(Object.keys(notes).filter(safe => (notes[safe] || '').trim()));
+  markNoted(p);
+}
+function markNoted(p) {
+  p.strip.querySelectorAll('button').forEach(b => {
+    b.classList.toggle('has-note', p.noted.has(b.getAttribute('data-page')));
+  });
+}
+async function loadNoted(p) {
+  const id = p.diagram;
+  try {
+    const d = await (await fetch(withD('/note', id))).json();
+    if (p.diagram === id) setNoted(p, d.pages || {});
+  } catch (e) {
+    console.warn('falha ao carregar notas:', e);
+  }
+}
+
 (function setupNotes() {
   const panel    = document.getElementById('notes-panel');
   const editor   = document.getElementById('notes-editor');
@@ -762,11 +709,8 @@ let notesCtl = null;  // expose para hooks externos (page-switch)
     updatePageNavIndicators();
   }
   function updatePageNavIndicators() {
-    document.querySelectorAll('#pages button[data-page]').forEach(btn => {
-      const safe = btn.getAttribute('data-page');
-      const has = !!(cache.pages[safe] && cache.pages[safe].trim());
-      btn.classList.toggle('has-note', has);
-    });
+    const p = paneOf(owner);
+    if (p) setNoted(p, cache.pages);
   }
   function updatePageTabLabel() {
     pageNameEl.textContent = scopePage ? pageDisplayName(scopePage) : '-';
@@ -836,6 +780,7 @@ let notesCtl = null;  // expose para hooks externos (page-switch)
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = null;
     if (scope === 'page' && !scopePage) return;
+    const whose = owner;
     const what = [owner, scope, scopePage].join('|');
     const html = editor.innerHTML;
     if (html === lastSaved) {
@@ -855,6 +800,8 @@ let notesCtl = null;  // expose para hooks externos (page-switch)
         body: JSON.stringify(body)
       });
       if (!r.ok) throw new Error('http ' + r.status);
+      const p = paneOf(whose);
+      if (p) refreshTwin(p, loadNoted);
       // O editor ja' mostra outra nota: esta foi salva, e o "salvo" seria dela.
       if (what !== [owner, scope, scopePage].join('|')) return;
       lastSaved = html;
@@ -960,37 +907,33 @@ let currentTool = 'select';
 // Nos modos de ajuste o zoom e recalculado a cada troca de pagina e a cada
 // mudanca de tamanho do painel (janela, painel lateral, quebra do header).
 //
-// Vinculados, os dois paineis ficam na mesma ESCALA -- pixels por unidade do
-// desenho -- e nao no mesmo fator de zoom: cada pagina de GLE tem o seu
-// viewBox (75 tamanhos em 148 paginas de quatro reles de uma subestacao) e os
-// paineis podem ter larguras diferentes, entao "100%" nos dois daria dois
-// blocos iguais em tamanhos diferentes, que e' o contrario de comparar.
-//
-// A ROLAGEM nunca e' vinculada: cada painel rola e arrasta sozinho.
+// Cada painel tem os seus botoes, o seu modo e o seu fator: ampliar um nao mexe
+// no outro. O mesmo vale para a rolagem. As teclas agem no painel em foco.
 // =============================================================================
 const zoomCtl = (function setupZoom() {
-  const btnIn   = document.getElementById('zoom-in');
-  const btnOut  = document.getElementById('zoom-out');
-  const btnPct  = document.getElementById('zoom-level');
-  const btnWide = document.getElementById('zoom-fit-width');
-  const btnPage = document.getElementById('zoom-fit-page');
-
   const ZOOM_MIN = 0.15, ZOOM_MAX = 8, STEP = 1.25;
   const PAD = 24;          // padding do painel (12px de cada lado)
   const SAFETY = 0.995;    // folga pra barra de rolagem não reaparecer
   const ZOOM_KEY = 'sel411-gle-zoom';
   const MODE_KEY = 'sel411-gle-zoom-mode';
 
-  // O cabecalho mostra o zoom do painel em foco.
-  function render() {
-    btnPct.textContent = Math.round(cur.zoom * 100) + '%';
-    btnIn.disabled  = cur.zoom >= ZOOM_MAX - 1e-6;
-    btnOut.disabled = cur.zoom <= ZOOM_MIN + 1e-6;
-    btnWide.classList.toggle('active', cur.mode === 'width');
-    btnPage.classList.toggle('active', cur.mode === 'page');
+  const buttons = new Map(panes.map(p => {
+    const q = (act) => p.zoomBox.querySelector(`[data-act="${act}"]`);
+    return [p, {out: q('out'), level: q('level'), in: q('in'), width: q('width'), page: q('page')}];
+  }));
+
+  function render(p) {
+    const b = buttons.get(p);
+    b.level.textContent = Math.round(p.zoom * 100) + '%';
+    b.in.disabled  = p.zoom >= ZOOM_MAX - 1e-6;
+    b.out.disabled = p.zoom <= ZOOM_MIN + 1e-6;
+    b.width.classList.toggle('active', p.mode === 'width');
+    b.page.classList.toggle('active', p.mode === 'page');
+    // Dois paineis, dois zooms: quem os guarda e' o par (ver `saveSplit`).
+    if (isSplit()) { saveSplit(); return; }
     try {
-      localStorage.setItem(ZOOM_KEY, String(cur.zoom));
-      localStorage.setItem(MODE_KEY, cur.mode);
+      localStorage.setItem(ZOOM_KEY, String(p.zoom));
+      localStorage.setItem(MODE_KEY, p.mode);
     } catch (e) {}
   }
 
@@ -998,9 +941,6 @@ const zoomCtl = (function setupZoom() {
     p.zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z));
     p.view.style.setProperty('--gle-zoom', String(p.zoom));
   }
-
-  // O painel que acompanha `p`, se houver um e eles estiverem vinculados.
-  function mateOf(p) { return linked ? otherPane(p) : null; }
 
   function viewBoxOf(p) {
     const svg = p.view.querySelector('svg');
@@ -1016,7 +956,8 @@ const zoomCtl = (function setupZoom() {
     return (p.mode === 'page' ? p.view.offsetWidth : p.view.clientWidth) - PAD;
   }
 
-  // Pixels de tela por unidade do desenho, e o fator que da' essa escala.
+  // Pixels de tela por unidade do desenho, e o fator que da' essa escala. So'
+  // `keepScale` precisa dela: o fator e' relativo a' largura do painel.
   function unitAt1(p) {
     const vb = viewBoxOf(p);
     const w = roomW(p);
@@ -1052,12 +993,7 @@ const zoomCtl = (function setupZoom() {
   function manualZoom(p, z, anchor) {
     p.mode = 'manual';
     zoomAround(p, z, anchor);
-    const q = mateOf(p);
-    if (q) {
-      q.mode = 'manual';
-      zoomAround(q, zoomAtScale(q, scaleOf(p)));
-    }
-    render();
+    render(p);
   }
 
   // Zoom que faz a pagina inteira caber. Usa a proporcao do viewBox (e nao a
@@ -1077,46 +1013,26 @@ const zoomCtl = (function setupZoom() {
     return unitAt1(p) === null ? null : 1;          // sem desenho, nada a ajustar
   }
 
-  // Reaplica o modo de `p`. Vinculados, os dois ficam na MENOR das duas
-  // escalas de ajuste: e' a maior em que nenhum dos desenhos estoura.
+  // Reaplica o modo de `p`. Em 'manual' nao ha' o que ajustar.
   function refit(p) {
-    const q = mateOf(p);
-    if (q) q.mode = p.mode;
-    if (p.mode === 'manual') {
-      if (q) zoomAround(q, zoomAtScale(q, scaleOf(p)));
-      render();
-      return;
+    const z = p.mode === 'manual' ? null : fitZoom(p);
+    if (z !== null) {
+      const prev = p.zoom;
+      put(p, z);
+      if (Math.abs(p.zoom - prev) > 1e-9) { p.view.scrollTop = 0; p.view.scrollLeft = 0; }
     }
-    let z = fitZoom(p);
-    if (z === null) return;
-    if (q) {
-      const zq = fitZoom(q);
-      if (zq !== null) {
-        const scale = Math.min(z * unitAt1(p), zq * unitAt1(q));
-        z = zoomAtScale(p, scale);
-        // So' a escala do vizinho muda; o lugar em que ele esta, nao.
-        zoomAround(q, zoomAtScale(q, scale));
-      }
-    }
-    const prev = p.zoom;
-    put(p, z);
-    if (Math.abs(p.zoom - prev) > 1e-9) { p.view.scrollTop = 0; p.view.scrollLeft = 0; }
-    render();
+    render(p);
   }
 
-  function setMode(mode) {
-    cur.mode = mode;
-    refit(cur);
-    render();
-  }
-  function fitPage()  { setMode('page'); }
-  function fitWidth() { setMode('width'); }
+  function setMode(p, mode) { p.mode = mode; refit(p); }
 
-  btnIn  .addEventListener('click', () => manualZoom(cur, cur.zoom * STEP));
-  btnOut .addEventListener('click', () => manualZoom(cur, cur.zoom / STEP));
-  btnPct .addEventListener('click', fitPage);
-  btnWide.addEventListener('click', fitWidth);
-  btnPage.addEventListener('click', fitPage);
+  for (const [p, b] of buttons) {
+    b.in   .addEventListener('click', () => manualZoom(p, p.zoom * STEP));
+    b.out  .addEventListener('click', () => manualZoom(p, p.zoom / STEP));
+    b.level.addEventListener('click', () => setMode(p, 'page'));
+    b.width.addEventListener('click', () => setMode(p, 'width'));
+    b.page .addEventListener('click', () => setMode(p, 'page'));
+  }
 
   // Atalhos: + / - / 0 (pagina inteira) / 9 (largura)
   document.addEventListener('keydown', (e) => {
@@ -1126,34 +1042,29 @@ const zoomCtl = (function setupZoom() {
     if (tag === 'INPUT' || tag === 'TEXTAREA' || (t && t.isContentEditable)) return;
     if (e.key === '+' || e.key === '=') { e.preventDefault(); manualZoom(cur, cur.zoom * STEP); }
     else if (e.key === '-' || e.key === '_') { e.preventDefault(); manualZoom(cur, cur.zoom / STEP); }
-    else if (e.key === '0') { e.preventDefault(); fitPage(); }
-    else if (e.key === '9') { e.preventDefault(); fitWidth(); }
+    else if (e.key === '0') { e.preventDefault(); setMode(cur, 'page'); }
+    else if (e.key === '9') { e.preventDefault(); setMode(cur, 'width'); }
   });
 
   // Reajusta quando um painel muda de tamanho (janela, painel lateral oculto,
-  // header quebrando linha, divisoria). Debounce por rAF; em 'manual' um
-  // painel sozinho nao faz nada, e dois vinculados so' reacertam o vizinho.
-  function refitAll() {
-    if (isSplit() && linked) refit(cur);
-    else shown.forEach(refit);
-  }
+  // header quebrando linha, divisoria). Debounce por rAF, e so' reajusta o
+  // painel que mudou.
+  function refitAll() { shown.forEach(refit); }
   let rafId = null;
   const onResize = () => {
     if (rafId) return;
     rafId = requestAnimationFrame(() => {
       rafId = null;
-      let moved = false;
       for (const p of shown) {
         const w = p.view.clientWidth, h = p.view.clientHeight;
         if (Math.abs(w - (p.lastW || 0)) < 2 && Math.abs(h - (p.lastH || 0)) < 2) continue;
         p.lastW = w; p.lastH = h;
-        moved = true;
+        refit(p);
       }
-      if (moved) refitAll();
     });
   };
   const sizes = window.ResizeObserver ? new ResizeObserver(onResize) : null;
-  window.addEventListener('resize', () => { reserveStrip(); onResize(); });
+  window.addEventListener('resize', onResize);
 
   // --- Pan: arrastar com o botao do meio (qualquer ferramenta) ou com o
   // esquerdo na ferramenta Mouse. So entra em modo pan depois de mover alguns
@@ -1220,31 +1131,34 @@ const zoomCtl = (function setupZoom() {
       if (p.mode === 'manual' && isFinite(saved) && saved > 0) put(p, saved);
     }
   } catch (e) {}
-  render();
+  panes.forEach(render);
   // O layout so esta final depois do primeiro frame (fontes, header quebrando,
   // barra de rolagem do painel) -- reajusta uma vez.
   requestAnimationFrame(refitAll);
   window.addEventListener('load', refitAll);
 
   return {
-    // Vinculados, quem manda na escala e' o painel em foco -- a ordem em que
-    // os dois desenhos chegam nao pode decidir o tamanho deles.
-    onPageChange(p) { refit(mateOf(p) && viewBoxOf(cur) ? cur : p); },
-    onFocus: render,
-    refit: refitAll,
-    // Dois diagramas acabaram de dividir a tela: cada um perdeu metade da
-    // largura, entao os dois recomecam com a pagina inteira a' vista.
-    onSplit() { for (const p of panes) p.mode = 'page'; },
-    // `change` mexe na LARGURA dos paineis (a divisoria, fechar um deles). O
-    // fator e' relativo a' largura, entao sem isto um desenho com zoom manual
-    // dobraria de tamanho quando o painel ao lado fechasse.
+    onPageChange: refit,
+    // O zoom guardado de um painel: {mode, zoom}.
+    restore(p, saved) {
+      if (!saved || !['page', 'width', 'manual'].includes(saved.mode)) return;
+      p.mode = saved.mode;
+      if (p.mode === 'manual' && saved.zoom > 0) put(p, saved.zoom);
+    },
+    // `change` mexe na LARGURA dos paineis (a divisoria, abrir ou fechar um
+    // deles). O fator e' relativo a' largura, entao sem isto um desenho com zoom
+    // manual dobraria de tamanho quando o painel ao lado fechasse.
     keepScale(change) {
       const before = shown.map(p => [p, p.mode === 'manual' ? scaleOf(p) : null]);
       change();
       for (const [p, scale] of before) {
-        if (scale !== null && shown.includes(p)) put(p, zoomAtScale(p, scale));
+        if (scale === null || !shown.includes(p)) continue;
+        put(p, zoomAtScale(p, scale));
+        // O fator novo pode criar ou tirar a barra de rolagem, e ela muda a
+        // largura de que a escala depende: a segunda conta ja' a ve.
+        put(p, zoomAtScale(p, scale));
       }
-      render();
+      shown.forEach(render);
     },
   };
 })();
@@ -2839,50 +2753,32 @@ async function refreshTabs() {
   }
 }
 
-function renderPageStrip() {
-  const nav = document.getElementById('pages');
-  nav.innerHTML = '';
-  cur.pages.forEach(([nome, safe]) => {
+function renderPageStrip(p) {
+  p.strip.replaceChildren(...p.pages.map(([nome, safe]) => {
     const b = document.createElement('button');
     b.type = 'button';
     b.setAttribute('data-page', safe);
     b.textContent = nome;
-    b.addEventListener('click', () => loadPage(cur, safe));
-    nav.appendChild(b);
-  });
-  markPageButton();
+    b.addEventListener('click', () => { focusPane(p); loadPage(p, safe); });
+    return b;
+  }));
+  markPageButton(p);
+  markNoted(p);
 }
 
-// Com dois paineis a faixa troca de dono no clique, e um GLE com mais paginas
-// quebra em mais linhas: os dois desenhos desciam 26 px entre o apertar e o
-// soltar do botao (o Marcador pintava o bloco de cima), e um painel rolado ate'
-// o fim perdia a rolagem. A altura fica reservada pela mais alta das duas; os
-// pontos de nota e de busca nao entram na conta porque, com dois paineis, o CSS
-// os poe dentro do respiro do botao, sem alarga-lo.
-function reserveStrip() {
-  const nav = document.getElementById('pages');
-  if (!isSplit()) { nav.style.minHeight = ''; return; }
-  const probe = nav.cloneNode(false);
-  probe.style.cssText = 'position: absolute; visibility: hidden; box-sizing: border-box;'
-    + ` width: ${nav.getBoundingClientRect().width}px`;
-  nav.after(probe);
-  let tallest = 0;
-  for (const p of shown) {
-    probe.replaceChildren(...p.pages.map(([name]) => {
-      const b = document.createElement('button');
-      b.textContent = name;
-      return b;
-    }));
-    tallest = Math.max(tallest, probe.getBoundingClientRect().height);
-  }
-  probe.remove();
-  nav.style.minHeight = tallest + 'px';
-}
-
-function markPageButton() {
-  document.querySelectorAll('#pages button').forEach(b => {
-    b.classList.toggle('active', b.getAttribute('data-page') === cur.page);
+function markPageButton(p) {
+  let on = null;
+  p.strip.querySelectorAll('button').forEach(b => {
+    const is = b.getAttribute('data-page') === p.page;
+    b.classList.toggle('active', is);
+    if (is) on = b;
   });
+  // Num painel a faixa tem altura maxima e rola: a aba aberta fica a' vista.
+  // Na mao, e nao com `scrollIntoView`, que rolaria tambem o que esta em volta.
+  if (!on) return;
+  const box = p.strip.getBoundingClientRect(), r = on.getBoundingClientRect();
+  if (r.top < box.top) p.strip.scrollTop -= box.top - r.top + 4;
+  else if (r.bottom > box.bottom) p.strip.scrollTop += r.bottom - box.bottom + 4;
 }
 
 function pageNameIn(p, safe) {
@@ -2892,7 +2788,6 @@ function pageNameIn(p, safe) {
 
 // O que e' um so' na tela, refeito a partir do painel em foco.
 function syncScreen() {
-  renderPageStrip();
   setHeaderTitle(cur.relay, cur.gle);
   document.title = cur.relay + ' · ' + cur.gle + ' — GLV';
   // O periodo real deste diagrama, nao o que sobrou do anterior -- sem isto,
@@ -2900,19 +2795,20 @@ function syncScreen() {
   // o campo mostrando 500 pro segundo, mentindo sobre o que esta em vigor.
   if (cur.intervalMs != null) pollMs.value = cur.intervalMs;
   renderPollStatus(cur);
-  zoomCtl.onFocus();
+  varSearch.onFocus();
   // Aba nova, lista nova: o que sobrou na tela e' de outro rele.
   unreachCtl.reset();
   if (vbSourceCtl) vbSourceCtl.onFocus();
   if (addressCtl) addressCtl.reset();
 }
 
-function applyMeta(p, meta, restoring) {
+function applyMeta(p, meta) {
   p.pages = meta.pages || [];
   p.varIndex = meta.var_index || {};
   p.relay = meta.relay;
   p.gle = meta.gle;
   p.page = '';
+  p.noted = new Set();
   p.values = noValues();
   // scan_mode vem de tab(), embutido em meta() -- e' o que decide se o
   // controle de período existe neste diagrama. Cada troca zera o aviso do
@@ -2921,23 +2817,19 @@ function applyMeta(p, meta, restoring) {
   p.periodNotice = null;
   if (meta.interval_ms != null) p.intervalMs = meta.interval_ms;
   setScreenPace();
-  reserveStrip();
+  renderPageStrip(p);
   if (p === cur) syncScreen();
-  // Vinculado, abre na pagina que o painel ao lado esta mostrando. A direcao e'
-  // so' esta: quem chega se ajusta, quem ja' estava na tela nao se mexe. Num F5
-  // ninguem esta chegando, e cada um volta para a pagina em que estava.
-  const beside = restoring ? null : pageBeside(p);
-  return loadPage(p, beside || meta.initial, {linked: true});
+  return loadPage(p, meta.initial);
 }
 
 // Poe um diagrama num painel. `cur` ja' tem que ser o painel que fica em foco.
-async function openIn(p, id, restoring) {
+async function openIn(p, id) {
   const my = ++p.openSeq;
   p.pageSeq++;                          // uma pagina em viagem e' do anterior
   if (vbSourceCtl) vbSourceCtl.reset(p);
   p.diagram = id;
   p.gaveUp = false;
-  shown.forEach(q => setPaneNote(q, ''));
+  setPaneNote(p, '');
   layoutPanes();
   renderTabs();
   if (p === cur) activate(id);
@@ -2946,12 +2838,13 @@ async function openIn(p, id, restoring) {
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const meta = await r.json();
     if (my !== p.openSeq) return;       // pediram outro diagrama neste painel
-    await applyMeta(p, meta, restoring);
+    await applyMeta(p, meta);
     if (my !== p.openSeq) return;
     await loadGroupState(p);
     await loadHighlights(p);
     if (my !== p.openSeq) return;
     if (p === cur && notesCtl) notesCtl.reload(id, p.page);
+    else loadNoted(p);
     pollValues(p);
   } catch (e) {
     console.warn('falha ao trocar de diagrama:', e);
@@ -2987,7 +2880,22 @@ function showDiagram(id) {
 // rolagem e o stream de cada um seguem como estavam.
 // =============================================================================
 const SPLIT_KEY = 'glv-split';          // sessionStorage: e' desta aba do navegador
-const LINK_KEY = 'glv-split-linked';    // localStorage: e' preferencia da pessoa
+
+// As abas de pagina e o zoom sao de cada painel, mas com um painel so' ficam
+// onde sempre estiveram: na largura da tela e no cabecalho. O elemento e' o
+// mesmo e so' muda de lugar, entao nao ha' duas copias para manter iguais.
+function seatControls(p, alone) {
+  const pages = document.getElementById('pages');
+  if (alone === (p.strip.parentNode === pages)) return;
+  if (alone) {
+    pages.append(p.strip);
+    document.getElementById('zoom-slot').append(p.zoomBox);
+  } else {
+    p.view.before(p.strip);
+    p.head.close.before(p.zoomBox);
+  }
+  markPageButton(p);
+}
 
 function layoutPanes() {
   const two = isSplit();
@@ -2998,6 +2906,7 @@ function layoutPanes() {
     p.root.classList.toggle('focus', p === cur);
     p.root.style.order = at === 1 ? 2 : 0;       // a divisoria e' a 1
     p.root.style.flexGrow = !two ? 1 : at === 0 ? splitRatio : 1 - splitRatio;
+    seatControls(p, !two && at === 0);
   }
   saveSplit();
 }
@@ -3009,6 +2918,7 @@ function saveSplit() {
     if (!isSplit()) { sessionStorage.removeItem(SPLIT_KEY); return; }
     sessionStorage.setItem(SPLIT_KEY, JSON.stringify({
       ids: shown.map(p => p.diagram), focus: shown.indexOf(cur), ratio: splitRatio,
+      zooms: shown.map(p => ({mode: p.mode, zoom: p.zoom})),
     }));
   } catch (e) { /* sem storage */ }
 }
@@ -3021,6 +2931,7 @@ function savedSplit() {
     return ok ? {
       ids: d.ids, focus: d.focus === 1 ? 1 : 0,
       ratio: d.ratio >= 0.2 && d.ratio <= 0.8 ? d.ratio : 0.5,
+      zooms: Array.isArray(d.zooms) ? d.zooms : [],
     } : null;
   } catch (e) { return null; }
 }
@@ -3034,7 +2945,6 @@ function focusPane(p) {
   if (!p.pages.length) return;          // ainda abrindo: `applyMeta` continua
   syncScreen();
   if (notesCtl) notesCtl.reload(p.diagram, p.page);
-  varSearch.onFocus();
   invalidateDrawing(p);
   applyValues(p, p.values);
 }
@@ -3044,10 +2954,9 @@ function openBeside(id, side) {
   if (isSplit()) {
     const here = shown[side], there = shown[1 - side];
     if (there.diagram === id) {
-      shown = [shown[1], shown[0]];
-      layoutPanes();
+      zoomCtl.keepScale(() => { shown = [shown[1], shown[0]]; layoutPanes(); });
       if (there !== cur) focusPane(there);
-      else { renderTabs(); varSearch.onFocus(); }
+      else renderTabs();
       return;
     }
     if (here.diagram === id) { focusPane(here); return; }
@@ -3063,9 +2972,13 @@ function openBeside(id, side) {
   const opens = own ? pairFor(id) : id;
   if (!opens) return;
   const fresh = panes.find(p => p !== stays);
-  shown = (side === 0) === own ? [stays, fresh] : [fresh, stays];
-  splitRatio = 0.5;
-  zoomCtl.onSplit();
+  // Quem ja' estava na tela nao muda de zoom porque outro chegou.
+  fresh.mode = 'page';
+  zoomCtl.keepScale(() => {
+    shown = (side === 0) === own ? [stays, fresh] : [fresh, stays];
+    splitRatio = 0.5;
+    layoutPanes();
+  });
   if (!own) cur = fresh;
   openIn(fresh, opens);
 }
@@ -3085,7 +2998,7 @@ function clearPane(p) {
   p.pages = [];
   p.page = '';
   p.values = noValues();
-  p.hits = 0;
+  p.strip.replaceChildren();
   setPaneState(p, false, '', '');
 }
 
@@ -3096,87 +3009,13 @@ function closePane(p) {
   lastSeen = p.diagram;
   p.openSeq++; p.pageSeq++;             // o que ainda vier de viagem e' descartado
   clearPane(p);
+  clearTimeout(p.search.timer);
+  p.search = noSearch();
   p.diagram = null;
-  zoomCtl.keepScale(() => { shown = [stays]; layoutPanes(); reserveStrip(); });
-  setPaneNote(stays, '');
-  if (stays !== cur) { focusPane(stays); return; }
-  renderTabs();
-  varSearch.onFocus();
+  zoomCtl.keepScale(() => { shown = [stays]; layoutPanes(); });
+  if (stays !== cur) focusPane(stays);
+  else renderTabs();
 }
-
-// --- vincular ---------------------------------------------------------------
-// "Saidas" e "Saídas", "52 - POSIÇÃO" e "52 POSICAO": cada GLE foi digitado por
-// alguem, e dois reles gemeos soletram a mesma pagina de jeitos diferentes.
-function pageKey(name) {
-  const key = String(name).normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-    .toUpperCase().replace(/[^A-Z0-9]+/g, '');
-  return key || String(name);
-}
-
-// A pagina de `p` com o nome dado, ou null. Se a que ele mostra ja' serve, e'
-// ela: um GLE pode ter duas paginas de mesmo nome.
-function twinPage(p, name) {
-  const want = pageKey(name);
-  if (p.page && pageKey(pageNameIn(p, p.page)) === want) return p.page;
-  const exact = p.pages.find(([n]) => n === name);
-  const alike = exact || p.pages.find(([n]) => pageKey(n) === want);
-  return alike ? alike[1] : null;
-}
-
-function missingNote(name) { return 'não tem a página “' + name + '”'; }
-
-// `p` foi para `safeId`: o painel ao lado vai para a pagina de mesmo nome. Se o
-// GLE dele nao tem uma, ele fica onde esta e diz isso -- ficar parado calado
-// faria dois desenhos sem relacao passarem por um par.
-function followPage(p, safeId) {
-  const q = otherPane(p);
-  if (!q || !linked || !q.pages.length) return;
-  const name = pageNameIn(p, safeId);
-  const twin = twinPage(q, name);
-  setPaneNote(p, '');
-  setPaneNote(q, twin ? '' : missingNote(name));
-  if (twin && twin !== q.page) loadPage(q, twin, {linked: true});
-}
-
-// O mesmo, do lado de quem chega: a pagina em que `p` deve abrir, ou null.
-function pageBeside(p) {
-  const q = otherPane(p);
-  if (!q || !linked || !q.page) return null;
-  const name = pageNameIn(q, q.page);
-  const twin = twinPage(p, name);
-  setPaneNote(p, twin ? '' : missingNote(name));
-  return twin;
-}
-
-// Depois de um F5 as duas paginas voltam como estavam, e o aviso tambem.
-function noteMissing() {
-  if (!linked || !isSplit()) return;
-  for (const p of shown) {
-    const q = otherPane(p);
-    if (!p.pages.length || !q.page) continue;
-    const name = pageNameIn(q, q.page);
-    if (!twinPage(p, name)) setPaneNote(p, missingNote(name));
-  }
-}
-
-(function setupLink() {
-  const btn = document.getElementById('link-toggle');
-  function paint() {
-    btn.classList.toggle('active', linked);
-    btn.setAttribute('aria-pressed', linked ? 'true' : 'false');
-  }
-  try { linked = localStorage.getItem(LINK_KEY) !== '0'; } catch (e) {}
-  paint();
-  btn.addEventListener('click', () => {
-    linked = !linked;
-    try { localStorage.setItem(LINK_KEY, linked ? '1' : '0'); } catch (e) {}
-    paint();
-    shown.forEach(p => setPaneNote(p, ''));
-    if (!linked) return;
-    followPage(cur, cur.page);
-    zoomCtl.refit();
-  });
-})();
 
 // --- o cabecalho de cada painel ----------------------------------------------
 function renderPaneHead(p) {
@@ -3186,16 +3025,6 @@ function renderPaneHead(p) {
   const who = t ? t.relay + ' · ' + t.gle : '';
   if (h.who.textContent !== who) h.who.textContent = who;
   h.who.title = t ? `${who} · ${t.ip || 'sem IP'}` : '';
-  // A lista so' e' refeita quando e' outra: isto roda a cada 2 s, e refazer o
-  // <select> fecharia o que a pessoa tivesse acabado de abrir.
-  if (h.pages !== p.pages) {
-    h.pages = p.pages;
-    h.pick.replaceChildren(...p.pages.map(([name, safe]) => new Option(name, safe)));
-  }
-  if (h.pick.value !== p.page) h.pick.value = p.page;
-  const at = p.pages.findIndex(([, safe]) => safe === p.page);
-  h.prev.disabled = at <= 0;
-  h.next.disabled = at < 0 || at >= p.pages.length - 1;
 }
 
 function setPaneState(p, failed, text, full) {
@@ -3223,18 +3052,9 @@ function setPaneNote(p, text) {
     p.root.addEventListener('mousedown', (e) => {
       if (!h.close.contains(e.target)) focusPane(p);
     }, true);
-    const step = (d) => {
-      const at = p.pages.findIndex(([, safe]) => safe === p.page);
-      const to = p.pages[at + d];
-      focusPane(p);
-      if (at >= 0 && to) loadPage(p, to[1]);
-    };
-    h.prev.addEventListener('click', () => step(-1));
-    h.next.addEventListener('click', () => step(1));
-    h.pick.addEventListener('change', () => { focusPane(p); loadPage(p, h.pick.value); });
     h.close.addEventListener('click', () => closePane(p));
     h.el.addEventListener('pointerdown', (e) => {
-      if (!e.target.closest('button, select')) dragCtl.arm(e, p.diagram);
+      if (!e.target.closest('button')) dragCtl.arm(e, p.diagram);
     });
   }
 
@@ -3832,9 +3652,9 @@ valuesTick();
     shown = side === 0 ? [panes[0], panes[1]] : [panes[1], panes[0]];
     splitRatio = saved.ratio;
     cur.diagram = id;
-    await openIn(otherPane(cur), saved.ids[1 - side], true);
-    await openIn(cur, id, at >= 0);
-    if (at >= 0) noteMissing();
+    shown.forEach((p, i) => zoomCtl.restore(p, saved.zooms[i]));
+    await openIn(otherPane(cur), saved.ids[1 - side]);
+    await openIn(cur, id);
     return;
   }
   await openIn(cur, id);
