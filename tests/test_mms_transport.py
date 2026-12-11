@@ -845,6 +845,16 @@ def test_nothing_matches_and_nothing_is_borrowed():
     assert t._points_for_ied(by_ied) == {}
 
 
+def test_a_chosen_ied_never_falls_through_to_the_heuristics():
+    """The RDB's name is a hint; an IED picked on the selection screen is not.
+    The DEVID points at the neighbour here, and taking it would poll that
+    relay's map under the name the visitor picked."""
+    t = _t("QPC1_LT2_UPC1", devid="QPC1_TR1_UPC1")
+    t.ied_chosen = True
+    assert t._points_for_ied({"QPC1_TR1_UPC1": {"PLT99": 1}}) == {}
+    assert t.ied_name == "QPC1_LT2_UPC1"
+
+
 def test_no_table_and_no_scd_refuses_by_naming_the_model(fake_relay):
     """The spec asks for a refusal "naming the model". Falling through to the
     zero-coverage refusal instead says "no bit has an MMS address ON THIS

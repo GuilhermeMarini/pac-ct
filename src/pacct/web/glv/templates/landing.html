@@ -130,6 +130,23 @@
     cursor: pointer;
   }
   .relay-head .mode-sel:focus { border-color: var(--accent); outline: none; }
+  /* O IED do SCD que este rele e'. A opcao traz nome, IP e tipo, e o nome vem
+     primeiro: fechado, o campo corta o fim e nao o que identifica. */
+  .relay-head .ied-sel {
+    font: inherit;
+    font-family: var(--mono);
+    font-size: .9em;
+    padding: var(--s1) var(--s2);
+    width: 34ch;
+    max-width: 100%;
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    cursor: pointer;
+  }
+  .relay-head .ied-sel:focus { border-color: var(--accent); outline: none; }
+  .relay-head .ied-sel.unmatched { border-color: var(--warn); }
   .relay-head .count {
     color: var(--text-2);
     font-weight: 400;
@@ -319,7 +336,12 @@
     Ele &eacute; lido no momento em que o diagrama abre &mdash; trocar o SCD aqui
     depois n&atilde;o alcan&ccedil;a um diagrama j&aacute; aberto; feche e abra de novo
     para pegar o novo.</div>
-  <div class="note"><span class="n">6</span>Esta ferramenta &eacute; <b>compartilhada</b>:
+  <div class="note"><span class="n">6</span>Com o SCD escolhido, cada rel&eacute;
+    ganha o campo <b>IED</b>, j&aacute; preenchido quando o IP &mdash; ou, na falta
+    dele, o nome &mdash; bate com o SCD. Os dois arquivos nem sempre chamam o
+    rel&eacute; do mesmo jeito: se n&atilde;o casou, ou casou errado, escolha na
+    lista. O que estiver escolhido vale para a fonte dos VB e para o MMS.</div>
+  <div class="note"><span class="n">7</span>Esta ferramenta &eacute; <b>compartilhada</b>:
     fala com um rel&eacute; f&iacute;sico por vez, ent&atilde;o todos os visitantes veem
     o mesmo diagrama. <b>Trocar GLE</b> derruba a sess&atilde;o de todo mundo.</div>
 </aside>

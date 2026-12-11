@@ -27,7 +27,7 @@ from sellib.rdb import find_gle, relays_to_dict
 
 from pacct import library as filelib
 from pacct.paths import resolve_gle_path
-from pacct.web.glv import events, load_template
+from pacct.web.glv import events, load_template, scd_ieds
 from pacct.web.glv.diagram import build_diagram
 from pacct.web.glv.link import LinkPool
 from pacct.web.glv.notes import NOTE_MAX_BYTES
@@ -80,6 +80,10 @@ class _GlvSession:
         self.active: str | None = None
         self.counter: int = 0
         self.rdb = None              # the picker's most recent RDB
+        # `{sha256 of the SCD: its IEDs}`. The selection screen asks on every
+        # edit of an IP, and reading a real SCD costs 0.6 to 1.2 s. Keyed by
+        # content, so an entry can never go stale.
+        self.scd_ieds: dict[str, tuple[scd_ieds.ScdIed, ...]] = {}
 
 
 def build_glv_handler(logger, sessions, defaults: GlvDefaults) -> type:
@@ -102,13 +106,13 @@ def build_glv_handler(logger, sessions, defaults: GlvDefaults) -> type:
 
     def _open_diagram(st, gle_path, relay_name, gle_name, ip, port, relay_model,
                       scan_mode=defaults.scan_mode, scd_sha=None, scd_path=None,
-                      scd_name=""):
+                      scd_name="", scd_ied=""):
         st.counter += 1
         did = f"d{st.counter}"
         d = build_diagram(did, gle_path, relay_name, gle_name, ip, port,
                           relay_model, logger, scan_mode=scan_mode,
                           scd_sha=scd_sha, scd_path=scd_path,
-                          scd_name=scd_name)
+                          scd_name=scd_name, scd_ied=scd_ied)
         st.diagrams[did] = d
         st.order.append(did)
         st.active = did
@@ -420,6 +424,9 @@ def build_glv_handler(logger, sessions, defaults: GlvDefaults) -> type:
             if route == "/select-rdb":
                 self._select_rdb()
                 return
+            if route == "/match-ieds":
+                self._match_ieds()
+                return
             if route == "/diagrams":
                 self._create_diagram()
                 return
@@ -567,6 +574,77 @@ def build_glv_handler(logger, sessions, defaults: GlvDefaults) -> type:
                 return None, ""
             return entry.scd_path, entry.display_name
 
+        def _scd_ieds(self, scd_sha: str, scd_path):
+            """The IEDs of an SCD of this project, read once per session.
+            `None` when the file cannot be read -- which is not kept, so that
+            asking again reads it again."""
+            known = self.sess().scd_ieds
+            if scd_sha not in known:
+                ieds = scd_ieds.read(scd_path)
+                if ieds is None:
+                    return None
+                known[scd_sha] = ieds
+            return known[scd_sha]
+
+        def _match_ieds(self):
+            """The SCD's IEDs, and which one each relay on the screen is.
+
+            The screen sends the relays with the IP typed on each row, and not
+            just the sha, because the address is what the match goes by and it
+            is editable there. Answering both at once is what keeps the rule
+            in Python: the browser only shows what came back.
+            """
+            payload = self._read_json_body()
+            raw = payload.get("relays")
+            try:
+                if not isinstance(raw, list):
+                    raise TypeError("relays")
+                relays = [(str(r["relay"]), str(r.get("ip") or "").strip())
+                          for r in raw]
+            except (KeyError, TypeError, AttributeError):
+                self._send_json(400, {"error": "bad request"})
+                return
+            sha = str(payload.get("scd_sha") or "").strip()
+            scd_path, scd_name = self._resolve_scd(sha)
+            if scd_path is None:
+                self._send_json(404, {
+                    "error": "Arquivo não está mais no projeto."})
+                return
+            job = self.job()
+            job.stage("Lendo os IEDs do SCD", 10)
+            ieds = self._scd_ieds(sha, scd_path)
+            if ieds is None:
+                job.fail("SCD ilegível")
+                self._send_json(422, {"error": f"SCD ilegível: {scd_name}"})
+                return
+            matches = {}
+            for relay, ip in relays:
+                ied, by = scd_ieds.match(ieds, relay_name=relay, ip=ip)
+                if ied:
+                    matches[relay] = {"ied": ied, "by": by}
+            job.finish(f"{len(ieds)} IED(s)")
+            self._send_json(200, {"ieds": [i.to_dict() for i in ieds],
+                                  "matches": matches})
+
+        def _resolve_ied(self, scd_sha: str | None, relay: str, ied: str):
+            """`(IED, None)` to open the diagram with, or `(None, (status,
+            msg))`.
+
+            `""` when nothing was selected, and when the SCD it was selected
+            from left the project: the diagram then opens without an SCD, as
+            it always did, and there is nothing left to look the IED up in.
+            """
+            if not ied or not scd_sha:
+                return "", None
+            scd_path, scd_name = self._resolve_scd(scd_sha)
+            if scd_path is None:
+                return "", None
+            ieds = self._scd_ieds(scd_sha, scd_path)
+            if ieds is not None and all(i.name != ied for i in ieds):
+                return None, (400, f"o IED {ied!r} escolhido para {relay} não "
+                                   f"está no SCD {scd_name}")
+            return ied, None
+
         def _vb_source_payload(self, d) -> dict:
             """What the VB-source layer draws with.
 
@@ -638,6 +716,7 @@ def build_glv_handler(logger, sessions, defaults: GlvDefaults) -> type:
                 return
             scan_mode = str(payload.get("scan_mode") or defaults.scan_mode)
             scd_sha = (str(payload.get("scd_sha") or "").strip() or None)
+            ied = str(payload.get("ied") or "").strip()
             st = self.sess()
             if len(st.diagrams) >= defaults.max_diagrams:
                 self._send_json(409, {
@@ -649,6 +728,10 @@ def build_glv_handler(logger, sessions, defaults: GlvDefaults) -> type:
                 self._send_json(err[0], {"error": err[1]})
                 return
             gle_path, relay_model, ip = resolved
+            scd_ied, err = self._resolve_ied(scd_sha, relay, ied)
+            if err is not None:
+                self._send_json(err[0], {"error": err[1]})
+                return
             # Only MMS overrides the port. `DEFAULT_PORTS.get(scan_mode, ...)`
             # returned 23 for telnet mode and rode over config.ini's
             # `[tcp] port` -- a substation behind a terminal server or a
@@ -661,7 +744,8 @@ def build_glv_handler(logger, sessions, defaults: GlvDefaults) -> type:
             scd_path, scd_name = self._resolve_scd(scd_sha)
             d = _open_diagram(st, gle_path, relay, gle, ip, port, relay_model,
                               scan_mode=scan_mode, scd_sha=scd_sha,
-                              scd_path=scd_path, scd_name=scd_name)
+                              scd_path=scd_path, scd_name=scd_name,
+                              scd_ied=scd_ied)
             logger.info("[glv] diagrama %s aberto: %s / %s em %s:%d (modo "
                         "%s, desconectado)", d.id, relay, gle,
                         ip or "(sem IP)", port, scan_mode)
@@ -684,7 +768,8 @@ def build_glv_handler(logger, sessions, defaults: GlvDefaults) -> type:
                 items = [(str(it["relay"]), str(it["gle"]),
                           str(it.get("ip") or ""),
                           str(it.get("scan_mode") or defaults.scan_mode),
-                          (str(it.get("scd_sha") or "").strip() or None))
+                          (str(it.get("scd_sha") or "").strip() or None),
+                          str(it.get("ied") or "").strip())
                          for it in raw]
             except (json.JSONDecodeError, KeyError, ValueError, TypeError):
                 self._send_json(400, {"error": "bad request"})
@@ -700,10 +785,13 @@ def build_glv_handler(logger, sessions, defaults: GlvDefaults) -> type:
                 return
 
             resolved, problems = [], []
-            for relay, gle, ip_raw, scan_mode, scd_sha in items:
+            for relay, gle, ip_raw, scan_mode, scd_sha, ied in items:
                 data, err = self._resolve_gle(st, relay, gle, ip_raw)
                 if err is None:
-                    resolved.append((relay, gle, data, scan_mode, scd_sha))
+                    scd_ied, err = self._resolve_ied(scd_sha, relay, ied)
+                if err is None:
+                    resolved.append((relay, gle, data, scan_mode, scd_sha,
+                                     scd_ied))
                 else:
                     problems.append(err[1])
             if problems:
@@ -714,7 +802,8 @@ def build_glv_handler(logger, sessions, defaults: GlvDefaults) -> type:
             job = self.job()
             ids, errors = [], []
             total = len(resolved)
-            for i, (relay, gle, data, scan_mode, scd_sha) in enumerate(resolved):
+            for i, (relay, gle, data, scan_mode, scd_sha,
+                    scd_ied) in enumerate(resolved):
                 gle_path, relay_model, ip = data
                 # Mesma regra do `_create_diagram`: so' o MMS troca a porta,
                 # o resto respeita o `[tcp] port` do config.ini.
@@ -726,7 +815,7 @@ def build_glv_handler(logger, sessions, defaults: GlvDefaults) -> type:
                     d = _open_diagram(st, gle_path, relay, gle, ip, port,
                                       relay_model, scan_mode=scan_mode,
                                       scd_sha=scd_sha, scd_path=scd_path,
-                                      scd_name=scd_name)
+                                      scd_name=scd_name, scd_ied=scd_ied)
                 except Exception as e:   # one bad GLE must not take the batch with it
                     logger.exception("[glv] falha ao abrir %s / %s", relay, gle)
                     errors.append(f"{relay} / {gle}: {e}")

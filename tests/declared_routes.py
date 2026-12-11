@@ -67,7 +67,7 @@ INFRASTRUCTURE: tuple[Route, ...] = (
     Route("mount", "GET", "/library", "The visitor's project files. PEEKS the session and never creates one, so an empty answer means no session."),
 )
 
-#: The nine mounts' own routes, 85 of them.
+#: The nine mounts' own routes, 86 of them.
 ROUTES: tuple[Route, ...] = (
     # -- dashboard (the home, mounted at the root) ---------------------------
     Route("dashboard", "GET", "/", "The menu. Resolves <!--VERSION--> here; the nav and menu body are resolved by the dispatcher, which knows the theme."),
@@ -98,6 +98,7 @@ ROUTES: tuple[Route, ...] = (
     Route("glv", "GET", "/unreachable.txt", "?d= -- the same, as a text report. The only route whose path carries an extension."),
     Route("glv", "GET", "/debug/analogs", "?d= -- the only route with a path SEGMENT, and the only one named debug."),
     Route("glv", "POST", "/select-rdb", "{sha256} -- point the tool at an RDB already in the project."),
+    Route("glv", "POST", "/match-ieds", "{scd_sha, relays: [{relay, ip}]} -- the SCD's IEDs, and which one each relay is. Writes nothing."),
     Route("glv", "POST", "/diagrams", "Open one diagram as a tab. Same path as the GET, different method, different meaning."),
     Route("glv", "POST", "/diagrams/batch", "Open several at once."),
     Route("glv", "POST", "/diagrams/close", "?d= -- close a tab and pick the next active one."),

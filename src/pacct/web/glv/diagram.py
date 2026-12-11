@@ -47,7 +47,7 @@ class GlvDiagram:
     def __init__(self, diagram_id: str, *, relay_name: str, gle_name: str,
                  gle_path, ip: str, port: int, relay_model, logger,
                  scan_mode: str = SCAN_TELNET, scd_sha: str | None = None,
-                 scd_path=None, scd_name: str = ""):
+                 scd_path=None, scd_name: str = "", scd_ied: str = ""):
         self.id = diagram_id
         self.relay_name = relay_name
         self.gle_name = gle_name
@@ -70,6 +70,11 @@ class GlvDiagram:
         # from: `scd_path` is `<sha12>.scd` in the library's directory, and
         # naming a file by its hash on screen tells nobody anything.
         self.scd_name = scd_name
+        # The IED of that SCD selected on the selection screen, `""` when none
+        # was. It answers for BOTH uses of the SCD -- the VB sources and the
+        # MMS map -- which used to look for the relay separately, by different
+        # rules, and could settle on different IEDs for one diagram.
+        self.scd_ied = scd_ied
         # `vb_source.read()` of THIS diagram's SCD, computed on the first ask
         # and kept. The parse alone is 368 ms on a real 22 MB SCD, and the
         # panel is toggled and re-rendered on every page switch --
@@ -211,7 +216,9 @@ class GlvDiagram:
         return pick_transport(self.scan_mode, ip=ip, port=port,
                               acc_password=acc_password,
                               relay_model=relay_model, logger=logger,
-                              scd_path=self.scd_path, ied_name=self.relay_name)
+                              scd_path=self.scd_path,
+                              ied_name=self.scd_ied or self.relay_name,
+                              ied_chosen=bool(self.scd_ied))
 
     def _connect(self, pool, defaults, gen: int) -> None:
         job = JobReporter(self.job_id)
@@ -468,7 +475,8 @@ class GlvDiagram:
             return None
         if self._vb_sources is None:
             self._vb_sources = vb_source.read(
-                self.scd_path, relay_name=self.relay_name, ip=self.ip)
+                self.scd_path, relay_name=self.relay_name, ip=self.ip,
+                ied=self.scd_ied)
             m = self._vb_sources
             self.logger.info(
                 "[glv] %s: fonte dos VB lida de %s -- IED %s (por %s), %s",
@@ -671,7 +679,8 @@ class GlvDiagram:
 def build_diagram(diagram_id: str, gle_path, relay_name: str, gle_name: str,
                   ip: str, port: int, relay_model, logger, *,
                   scan_mode: str = SCAN_TELNET, scd_sha: str | None = None,
-                  scd_path=None, scd_name: str = "") -> GlvDiagram:
+                  scd_path=None, scd_name: str = "",
+                  scd_ied: str = "") -> GlvDiagram:
     """Builds a diagram WITHOUT touching the network: parse, render, indexes,
     notes.
 
@@ -682,7 +691,7 @@ def build_diagram(diagram_id: str, gle_path, relay_name: str, gle_name: str,
                    gle_path=gle_path, ip=ip, port=port,
                    relay_model=relay_model, logger=logger,
                    scan_mode=scan_mode, scd_sha=scd_sha, scd_path=scd_path,
-                   scd_name=scd_name)
+                   scd_name=scd_name, scd_ied=scd_ied)
 
     logger.info("[glv] carregando GLE: %s", gle_path)
     gle_root = parse_gle(gle_path)
