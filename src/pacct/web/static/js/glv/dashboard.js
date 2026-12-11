@@ -17,34 +17,97 @@
 
 // Estado de arranque: as abas abertas e qual esta ativa. O resto (paginas,
 // indice de variaveis, familias de analogicos) vem de /meta?d= a cada troca
-// de aba -- por isso nada aqui e' const.
+// de aba, e mora no PAINEL que esta mostrando o diagrama -- ver `makePane`.
 const BOOT = PacPage.data().boot || {};
 let TABS = BOOT.diagrams || [];
-let activeDiagram = BOOT.active || (TABS[0] && TABS[0].id) || null;
-let PAGES = [];        // [[nome, safe_id], ...] do diagrama ativo
-let VAR_INDEX = {};    // {NAME_UPPER: {kind:'bit'|'analog', pages:[safe,...]}}
-let currentPage = "";
+
+// =============================================================================
+// OS PAINEIS.
+//
+// A area de desenho mostra um diagrama ou dois lado a lado. Tudo o que antes
+// era uma variavel solta desta tela -- o diagrama ativo, a pagina, a ultima
+// leitura, o stream, o modelo compilado, o zoom -- e' de UM desenho, e entao
+// mora no painel. O que e' um so' na tela (cabecalho, faixa de paginas, painel
+// de valores, notas) segue `cur`, o painel em foco.
+//
+// O mesmo diagrama nunca esta nos dois: o servidor guarda UMA pagina aberta
+// por diagrama (`GlvDiagram.open_page`) e um conjunto de bits pedidos por
+// diagrama (`RelayLink.set_wanted_bits`), entao duas paginas do mesmo id
+// disputariam os dois. Dois diagramas diferentes -- inclusive do mesmo rele --
+// ja' sao lidos juntos sem conflito: o rele recebe a UNIAO dos bits. Quem
+// quiser comparar duas paginas do mesmo GLE abre o GLE duas vezes.
+// =============================================================================
+function makePane() {
+  const root = document.getElementById('pane-tpl').content
+    .firstElementChild.cloneNode(true);
+  const q = (sel) => root.querySelector(sel);
+  return {
+    root,
+    view: q('.pane-view'),
+    head: {
+      el: q('.pane-head'), dot: q('.pane-dot'), who: q('.pane-who'),
+      state: q('.pane-state'), note: q('.pane-note'), pick: q('select'),
+      prev: q('[data-act="prev"]'), next: q('[data-act="next"]'),
+      close: q('[data-act="close"]'),
+      pages: null,         // a lista que o <select> mostra agora
+    },
+    diagram: null,
+    relay: '', gle: '',
+    pages: [],             // [[nome, safe_id], ...]
+    varIndex: {},          // {NAME_UPPER: {kind:'bit'|'analog', pages:[safe,...]}}
+    page: '',
+    // O ritmo de leitura e' do diagrama. `scanMode` decide se o controle de
+    // periodo existe (so' no MMS -- ver diagram.py:set_interval_ms, telnet nao
+    // tem piso proprio pra isto mexer); `periodNotice` guarda o "adiado"/
+    // "recusado" da ultima resposta de /period ate' a proxima troca, porque um
+    // pedido adiado continua valendo mesmo depois que o proximo poll de
+    // /values sobrescreveria um texto solto.
+    scanMode: 'telnet', periodNotice: null, intervalMs: null,
+    values: noValues(),
+    groups: {},            // {group_id (string): true}
+    highlights: {},        // {pageSafeId: Set(itemIds)}
+    // A pagina compilada e o que ja' foi pintado dela (ver `compilePage`).
+    model: null, drawnRev: null, drawnPage: null,
+    pending: null, raf: null, knownCount: 0,
+    stream: null,
+    streamKey: '',         // "diagrama|pagina" que o stream atual segue
+    gaveUp: false,         // um fechamento definitivo devolve o painel ao poll
+    polling: false,
+    zoom: 1, mode: 'page', // ver setupZoom
+    vb: {on: false, data: null, connected: false, touched: []},
+    hits: 0,               // ocorrencias da busca no desenho deste painel
+    openSeq: 0, pageSeq: 0,// descartam uma resposta que chegou depois da seguinte
+  };
+}
+
+function noValues() { return { digitals: {}, analogs: {}, ts: 0, error: '' }; }
+
+const panes = [makePane(), makePane()];
+let shown = [panes[0]];    // os que estao na tela, da esquerda para a direita
+let cur = panes[0];        // o painel em foco
+let linked = true;         // "Vincular": mesma pagina e mesmo zoom nos dois
+let splitRatio = 0.5;      // a fatia do painel da esquerda
+let lastSeen = null;       // o ultimo diagrama que saiu da tela
+
+function isSplit() { return shown.length === 2; }
+function otherPane(p) { return shown.find(q => q !== p) || null; }
+function paneOf(id) { return shown.find(p => p.diagram === id) || null; }
+function paneAt(node) {
+  const root = node && node.closest ? node.closest('.pane') : null;
+  return panes.find(p => p.root === root) || null;
+}
 
 // Toda rota do GLV e' por diagrama: sem `d` o servidor usaria o ativo dele,
 // que pode nao ser o que esta na tela desta aba do navegador.
-function withD(url) {
-  if (!activeDiagram) return url;
-  return url + (url.indexOf('?') >= 0 ? '&' : '?') + 'd=' + encodeURIComponent(activeDiagram);
+function withD(url, id) {
+  if (id === undefined) id = cur.diagram;
+  if (!id) return url;
+  return url + (url.indexOf('?') >= 0 ? '&' : '?') + 'd=' + encodeURIComponent(id);
 }
-let lastValues = { digitals: {}, analogs: {}, ts: 0, error: "" };
 let varSearch = null;  // exposto pra loadPage() re-aplicar busca após troca de página
-let zoomCtl = null;    // exposto pra loadPage() reajustar o zoom na nova página
 let vbSourceCtl = null;// exposto pra loadPage() re-aplicar a camada de fonte dos VB
 let addressCtl = null; // exposto pra loadPage() buscar os enderecos da pagina nova
 
-// Controle de período: so' existe pro modo MMS (ver diagram.py:set_interval_ms
-// -- telnet nao tem piso proprio pra isto mexer). `activeScanMode` vem de
-// meta() a cada troca de diagrama; `periodNotice` guarda o "adiado"/"recusado"
-// da ultima resposta de /period ate' a proxima troca, porque um pedido adiado
-// continua valendo mesmo depois que o proximo poll de /values sobrescreveria
-// um texto solto.
-let activeScanMode = 'telnet';
-let periodNotice = null;
 const pollCtl = document.getElementById('poll-ctl');
 const pollMs = document.getElementById('poll-ms');
 const pollStatus = document.getElementById('poll-status');
@@ -80,24 +143,28 @@ const pollStatus = document.getElementById('poll-status');
 const PAGE_CACHE_MAX = 12;
 const pageSvgCache = new Map();
 
-async function loadPage(safeId, name) {
-  const viewer = document.getElementById('viewer');
-  const key = `${activeDiagram}|${safeId}`;
+// `opts.linked` = esta troca veio do painel ao lado, e nao volta para ele.
+async function loadPage(p, safeId, opts) {
+  if (!(opts && opts.linked)) followPage(p, safeId);
+  const id = p.diagram;
+  const my = ++p.pageSeq;
+  const key = `${id}|${safeId}`;
   let node = pageSvgCache.get(key);
   if (node) {
     pageSvgCache.delete(key);            // reordena o LRU
     pageSvgCache.set(key, node);
-    fetch(withD(`/pages/${safeId}?have=1`)).catch(() => {});
+    fetch(withD(`/pages/${safeId}?have=1`, id)).catch(() => {});
     // Um no que volta do cache traz os overlays que tinha quando saiu.
-    // `applyHighlightsForCurrentPage` so' ADICIONA (e cada `apply*Highlight`
-    // se protege de duplicar), entao um marcador apagado enquanto a pagina
-    // estava fora ficaria na tela para sempre. Zerar aqui e deixar o reapply
-    // reconstruir e' o que mantem o desenho igual ao estado do servidor.
-    node.querySelectorAll('.hl-overlay, .hl-line-overlay, .search-hit, .search-hit-line')
+    // `applyHighlights` so' ADICIONA (e cada `apply*Highlight` se protege de
+    // duplicar), entao um marcador apagado enquanto a pagina estava fora
+    // ficaria na tela para sempre. Zerar aqui e deixar o reapply reconstruir
+    // e' o que mantem o desenho igual ao estado do servidor. A camada da fonte
+    // dos VB tambem: ela pode ter sido desligada com a pagina fora da tela.
+    node.querySelectorAll('.hl-overlay, .hl-line-overlay, .search-hit, .search-hit-line, .vbsrc-layer')
         .forEach(n => n.remove());
     node.querySelectorAll('.highlighted').forEach(n => n.classList.remove('highlighted'));
   } else {
-    const r = await fetch(withD(`/pages/${safeId}`));
+    const r = await fetch(withD(`/pages/${safeId}`, id));
     const text = await r.text();
     const holder = document.createElement('div');
     holder.innerHTML = text;
@@ -110,30 +177,36 @@ async function loadPage(safeId, name) {
         pageSvgCache.delete(pageSvgCache.keys().next().value);
       }
     }
+    // Outra pagina (ou outro diagrama) foi pedida neste painel durante a
+    // viagem: desenhar esta agora poria na tela a resposta errada.
+    if (my !== p.pageSeq) return;
   }
-  if (node) viewer.replaceChildren(node);
-  else viewer.innerHTML = '';
-  if (zoomCtl) zoomCtl.onPageChange();
-  document.querySelectorAll('#pages button').forEach(b => b.classList.remove('active'));
-  const btn = document.querySelector(`#pages button[data-page="${safeId}"]`);
-  if (btn) btn.classList.add('active');
-  currentPage = safeId;
+  if (node) p.view.replaceChildren(node);
+  else p.view.innerHTML = '';
+  p.page = safeId;
+  zoomCtl.onPageChange(p);
   // O stream segue a PAGINA: `/events` filtra pelos bits dela, como `/values`.
-  startStream();
-  applyValues(lastValues);
-  applyGroupState();
-  applyHighlightsForCurrentPage();
-  if (notesCtl) notesCtl.onPageChange(safeId);
-  if (varSearch) varSearch.reapply();
+  startStream(p);
+  applyValues(p, p.values);
+  applyGroupState(p);
+  applyHighlights(p);
+  renderPaneHead(p);
+  if (p === cur) {
+    markPageButton();
+    if (notesCtl) notesCtl.onPageChange(safeId);
+    varSearch.reapply();
+  } else {
+    varSearch.repaintOther();
+  }
   // Depois dos valores: a tinta de auditoria escreve por cima das classes de
   // estado, e um `applyValues` posterior a apagaria.
-  if (vbSourceCtl) vbSourceCtl.onPageChange();
-  if (addressCtl) addressCtl.onPageChange();
+  if (vbSourceCtl) vbSourceCtl.onPageChange(p);
+  if (addressCtl && p === cur) addressCtl.onPageChange();
 }
 
 // =============================================================================
 // Busca de variaveis no diagrama (header > #var-search-wrap)
-// Match case-insensitive por substring contra VAR_INDEX (chaves UPPER).
+// Match case-insensitive por substring contra `varIndex` (chaves UPPER).
 // Pinta overlays cyan sobre matches da pagina atual; lista paginas com
 // matches em outros lugares no dropdown (clicaveis -> loadPage).
 // Enter avanca, Shift+Enter volta, Esc limpa. Tecla "/" foca o input.
@@ -147,25 +220,24 @@ async function loadPage(safeId, name) {
   const dropdown = document.getElementById('var-search-dropdown');
   if (!input) return;
 
-  // PAGES so' e' preenchido por applyMeta(), DEPOIS deste IIFE, e e' trocado
-  // a cada aba de diagrama -- entao nada aqui pode virar snapshot: le-se
-  // sempre a lista viva do diagrama ativo.
-  // Mapa pageId -> nome legivel (pra dropdown)
-  function pageName(safe) {
-    for (const [name, s] of PAGES) if (s === safe) return name;
-    return safe;
-  }
+  // `cur.pages` so' e' preenchido por applyMeta(), DEPOIS deste IIFE, e muda
+  // com o painel em foco -- entao nada aqui pode virar snapshot: le-se sempre
+  // a lista viva do diagrama em foco.
+  //
+  // Com dois diagramas na tela a busca pinta os DOIS e conta os dois; as setas,
+  // a lista de paginas e o salto para a pagina seguinte sao do painel em foco.
+  function pageName(safe) { return pageNameIn(cur, safe); }
 
   // Ordem global das paginas -- usada pra decidir qual e a "proxima pagina
   // com matches" na navegacao cross-page.
-  function pageOrder() { return PAGES.map(([, safe]) => safe); }
+  function pageOrder() { return cur.pages.map(([, safe]) => safe); }
 
   let lastQuery = '';
   let currentHits = [];   // [{el, name, kind}] sobre a página atual
   let currentIdx = -1;
   let debounceTimer = null;
-  // Set ordenado (pela ordem de PAGES) das paginas que tem matches pra
-  // query atual. Recalculado em todo run() a partir do VAR_INDEX.
+  // Set ordenado (pela ordem de `pages`) das paginas que tem matches pra
+  // query atual. Recalculado em todo run() a partir do `varIndex`.
   let pagesWithHits = [];
   // Sinaliza ao proximo run() pra focar o ULTIMO hit (em vez do primeiro)
   // -- usado quando o usuario navega "pra tras" cruzando paginas.
@@ -218,10 +290,11 @@ async function loadPage(safeId, name) {
     return name.toLowerCase().indexOf(q) !== -1;
   }
 
-  // Acha matches na pagina atual usando os data-attrs do SVG (case-insensitive)
-  function findCurrentPageHits(q) {
+  // Acha matches na pagina do painel usando os data-attrs do SVG
+  // (case-insensitive)
+  function findPageHits(p, q) {
     const out = [];
-    const svg = document.querySelector('#viewer svg');
+    const svg = p.view.querySelector('svg');
     if (!svg || !q) return out;
     const blocks = svg.querySelectorAll('[data-bit], [data-analog], [data-output-bit], [data-const]');
     blocks.forEach(el => {
@@ -241,17 +314,17 @@ async function loadPage(safeId, name) {
     return out;
   }
 
-  // Walk no VAR_INDEX uma vez so. Retorna:
-  //   pages  -> Set de safe_page_ids com qualquer match (inclui currentPage)
-  //   others -> [{name, page, kind}] pro dropdown (exclui currentPage)
+  // Walk no `varIndex` uma vez so. Retorna:
+  //   pages  -> Set de safe_page_ids com qualquer match (inclui a atual)
+  //   others -> [{name, page, kind}] pro dropdown (exclui a atual)
   function computeIndexMatches(q) {
     const out = { pages: new Set(), others: [] };
     if (!q) return out;
-    for (const [name, ent] of Object.entries(VAR_INDEX)) {
+    for (const [name, ent] of Object.entries(cur.varIndex)) {
       if (!matchesQuery(name, q)) continue;
       for (const pg of ent.pages) {
         out.pages.add(pg);
-        if (pg !== currentPage) {
+        if (pg !== cur.page) {
           out.others.push({ name, page: pg, kind: ent.kind });
         }
       }
@@ -261,13 +334,15 @@ async function loadPage(safeId, name) {
     return out;
   }
 
-  // Lista ordenada (pela ordem de PAGES) das paginas que tem matches.
+  // Lista ordenada (pela ordem de `pages`) das paginas que tem matches.
   // Usada pra calcular "proxima pagina" na navegacao com setas.
   function orderedPagesWithHits(pageSet) {
     return pageOrder().filter(safe => pageSet.has(safe));
   }
 
-  function focusHit(i) {
+  // `still`: marca sem rolar. Clicar no outro painel muda o foco, e o desenho
+  // que a pessoa acabou de clicar nao pode sair andando debaixo do cursor.
+  function focusHit(i, still) {
     if (!currentHits.length) return;
     // Desmarca anterior
     currentHits.forEach(h => {
@@ -281,50 +356,65 @@ async function loadPage(safeId, name) {
     const overlay = target.el.querySelector(':scope > .search-hit');
     if (overlay) overlay.classList.add('current');
     // Centraliza no viewport (smooth)
-    try {
-      target.el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
-    } catch (e) { /* navegador antigo */ }
+    if (!still) {
+      try {
+        target.el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
+      } catch (e) { /* navegador antigo */ }
+    }
     updateCounter();
+  }
+
+  // Lado a lado, uma contagem por painel, na posicao em que ele esta na tela.
+  function setCount(text, title) {
+    const q = otherPane(cur);
+    if (q) {
+      const left = shown[0] === cur;
+      text = left ? `${text} | ${q.hits}` : `${q.hits} | ${text}`;
+      title += `; ${q.hits} no painel da ${left ? 'direita' : 'esquerda'}`;
+    }
+    countEl.textContent = text;
+    countEl.title = title;
   }
 
   function updateCounter() {
     const n = currentHits.length;
     const other = parseInt(countEl.dataset.other || '0', 10);
     const totalGlobal = n + other;
+    const beside = otherPane(cur) ? otherPane(cur).hits : 0;
     if (!input.value.trim()) {
       countEl.textContent = '-';
+      countEl.title = '';
       countEl.classList.remove('has-hits', 'no-hits');
       btnPrev.disabled = btnNext.disabled = true;
       return;
     }
     if (n === 0) {
-      countEl.textContent = other > 0 ? `0 +${other}` : '0';
+      setCount(other > 0 ? `0 +${other}` : '0', other > 0
+        ? `Nenhum match na página atual; ${other} em outras páginas (setas pulam pra la)`
+        : 'Nada encontrado');
       countEl.classList.remove('has-hits');
-      countEl.classList.toggle('no-hits', other === 0);
+      countEl.classList.toggle('no-hits', other === 0 && !beside);
       // Enquanto houver QUALQUER match (mesmo em outra pagina), as setas
       // podem pular pra la -- entao mantemos prev/next habilitados.
       btnPrev.disabled = btnNext.disabled = (totalGlobal === 0);
-      countEl.title = other > 0
-        ? `Nenhum match na página atual; ${other} em outras páginas (setas pulam pra la)`
-        : 'Nada encontrado';
       return;
     }
     const pos = currentIdx >= 0 ? (currentIdx + 1) : 1;
-    countEl.textContent = other > 0 ? `${pos}/${n} +${other}` : `${pos}/${n}`;
+    setCount(other > 0 ? `${pos}/${n} +${other}` : `${pos}/${n}`, other > 0
+      ? `${n} na página, ${other} em outras (setas atravessam páginas)`
+      : `${n} match(es) na página`);
     countEl.classList.add('has-hits');
     countEl.classList.remove('no-hits');
     // Habilitado se ha mais de 1 match global (entao setas podem avancar
     // pra dentro da pagina OU pular pra outra pagina).
     btnPrev.disabled = btnNext.disabled = (totalGlobal < 2);
-    countEl.title = other > 0
-      ? `${n} na página, ${other} em outras (setas atravessam páginas)`
-      : `${n} match(es) na página`;
   }
 
   function renderDropdown(otherHits) {
     if (!otherHits.length) {
       // So mostra dropdown se nao tem nada na pagina atual tambem
-      if (!currentHits.length && input.value.trim()) {
+      const q = otherPane(cur);
+      if (!currentHits.length && !(q && q.hits) && input.value.trim()) {
         dropdown.innerHTML = '<div class="vs-empty">Nada encontrado</div>';
         dropdown.classList.add('open');
       } else {
@@ -359,11 +449,22 @@ async function loadPage(safeId, name) {
     }[c]));
   }
 
+  // O painel que NAO esta em foco: so' pinta e conta, sem mexer na rolagem.
+  function paintOther(q) {
+    const p = otherPane(cur);
+    if (!p) return;
+    p.view.querySelectorAll('.search-hit').forEach(n => n.remove());
+    const hits = findPageHits(p, q);
+    hits.forEach(h => paintHit(h.el));
+    p.hits = hits.length;
+  }
+
   function run(opts) {
     opts = opts || {};
     const q = input.value.trim().toLowerCase();
     lastQuery = q;
     clearHighlights();
+    paintOther(q);
     if (!q) {
       countEl.dataset.other = '0';
       pagesWithHits = [];
@@ -373,12 +474,12 @@ async function loadPage(safeId, name) {
       updateCounter();
       return;
     }
-    // Walk no VAR_INDEX uma vez so (rows pro dropdown + paginas com hits)
+    // Walk no `varIndex` uma vez so (rows pro dropdown + paginas com hits)
     const idx = computeIndexMatches(q);
     pagesWithHits = orderedPagesWithHits(idx.pages);
     applyTabHighlights(idx.pages);
     // Hits na pagina atual (pinta overlays cyan)
-    const hits = findCurrentPageHits(q);
+    const hits = findPageHits(cur, q);
     hits.forEach(h => paintHit(h.el));
     currentHits = hits;
     countEl.dataset.other = String(idx.others.length);
@@ -400,7 +501,7 @@ async function loadPage(safeId, name) {
         initial = Math.min(currentIdx, currentHits.length - 1);
       }
       pendingFocus = null;
-      focusHit(initial);
+      focusHit(initial, opts.still);
     } else {
       pendingFocus = null;
       updateCounter();
@@ -411,10 +512,9 @@ async function loadPage(safeId, name) {
   // ultimo hit apos o re-paint. Usado pela navegacao cross-page.
   function jumpToPage(safe, focus) {
     pendingFocus = focus;     // 'first' | 'last'
-    const name = pageName(safe);
     // loadPage e async (fetch + innerHTML + reapply); pendingFocus persiste
     // ate run() le-lo no proximo reapply.
-    loadPage(safe, name);
+    loadPage(cur, safe);
   }
 
   // Proximo match na ordem global (avanca dentro da pagina, depois pula pra
@@ -425,12 +525,12 @@ async function loadPage(safeId, name) {
       return;
     }
     if (pagesWithHits.length === 0) return;
-    if (pagesWithHits.length === 1 && pagesWithHits[0] === currentPage) {
+    if (pagesWithHits.length === 1 && pagesWithHits[0] === cur.page) {
       // So essa pagina tem matches -- wrap local pro inicio
       if (currentHits.length) focusHit(0);
       return;
     }
-    const i = pagesWithHits.indexOf(currentPage);
+    const i = pagesWithHits.indexOf(cur.page);
     // Se a pagina atual nao tem matches (i === -1), comeca do indice 0;
     // senao avanca pra proxima, com wrap.
     const next = (i === -1)
@@ -446,11 +546,11 @@ async function loadPage(safeId, name) {
       return;
     }
     if (pagesWithHits.length === 0) return;
-    if (pagesWithHits.length === 1 && pagesWithHits[0] === currentPage) {
+    if (pagesWithHits.length === 1 && pagesWithHits[0] === cur.page) {
       if (currentHits.length) focusHit(currentHits.length - 1);
       return;
     }
-    const i = pagesWithHits.indexOf(currentPage);
+    const i = pagesWithHits.indexOf(cur.page);
     const prev = (i === -1)
       ? pagesWithHits[pagesWithHits.length - 1]
       : pagesWithHits[(i - 1 + pagesWithHits.length) % pagesWithHits.length];
@@ -494,8 +594,7 @@ async function loadPage(safeId, name) {
     if (!row) return;
     const safe = row.getAttribute('data-page');
     if (!safe) return;
-    const pname = pageName(safe);
-    loadPage(safe, pname);  // loadPage chama varSearch.reapply() no final
+    loadPage(cur, safe);  // loadPage chama varSearch.reapply() no final
     dropdown.classList.remove('open');
   });
 
@@ -531,49 +630,70 @@ async function loadPage(safeId, name) {
       // Re-roda a busca na nova pagina; suprime o dropdown porque o usuario
       // acabou de escolher pra onde ir (ou veio de outro caminho).
       run({ suppressDropdown: true });
-    }
+    },
+    // O foco mudou de painel: as setas e a contagem passam a ser do outro, e
+    // nenhum dos dois desenhos rola por causa disso.
+    onFocus() { run({ suppressDropdown: true, still: true }); },
+    // So' o desenho do painel ao lado mudou. Nao passa por `run()`: com os
+    // dois vinculados este desenho chega ANTES do painel em foco, e o `run()`
+    // gastaria nele o `pendingFocus` de quem esta navegando pelas setas.
+    repaintOther() {
+      if (!input.value.trim()) return;
+      paintOther(input.value.trim().toLowerCase());
+      updateCounter();
+    },
   };
 })();
 
 // =============================================================================
 // Checkboxes dos <group> -- estado persistido no servidor por DEVID
 // =============================================================================
-let groupState = {};   // {group_id (string): true}
-
-async function loadGroupState() {
+async function loadGroupState(p) {
+  const id = p.diagram;
   try {
-    const r = await fetch(withD('/group-state'));
+    const r = await fetch(withD('/group-state', id));
     const d = await r.json();
-    groupState = {};
-    for (const id of (d.checked || [])) groupState[String(id)] = true;
-    applyGroupState();
+    if (p.diagram !== id) return;       // o painel ja' mostra outro diagrama
+    p.groups = {};
+    for (const g of (d.checked || [])) p.groups[String(g)] = true;
+    applyGroupState(p);
   } catch (e) {
     console.warn('falha ao carregar group-state:', e);
   }
 }
 
-function applyGroupState() {
-  document.querySelectorAll('.group-grp').forEach(g => {
+function applyGroupState(p) {
+  p.view.querySelectorAll('.group-grp').forEach(g => {
     const id = g.getAttribute('data-group-id');
-    g.classList.toggle('checked', !!groupState[id]);
+    g.classList.toggle('checked', !!p.groups[id]);
   });
+}
+
+// Os marcadores e os checkboxes sao do RELE, nao do diagrama: com o mesmo rele
+// nos dois paineis, o que se marca num tem que aparecer no outro -- os dois
+// estao na tela, e um deles mostrando o estado antigo seria mentira.
+function refreshTwin(p, load) {
+  const q = otherPane(p);
+  if (q && q.relay === p.relay) load(q);
 }
 
 document.getElementById('viewer').addEventListener('click', async (e) => {
   const cb = e.target.closest('.group-checkbox');
   if (!cb) return;
+  const p = paneAt(cb);
   const id = cb.getAttribute('data-group-id');
-  if (!id) return;
-  const next = !groupState[id];
-  if (next) groupState[id] = true;
-  else delete groupState[id];
-  applyGroupState();
+  if (!p || !id) return;
+  const next = !p.groups[id];
+  if (next) p.groups[id] = true;
+  else delete p.groups[id];
+  applyGroupState(p);
   try {
-    await fetch(withD('/group-state'), {
+    await fetch(withD('/group-state', p.diagram), {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({group_id: id, checked: next})
     });
+    refreshTwin(p, loadGroupState);
   } catch (err) {
     console.warn('falha ao salvar group-state:', err);
   }
@@ -598,6 +718,11 @@ let notesCtl = null;  // expose para hooks externos (page-switch)
   const SCOPE_KEY = 'sel411-notes-scope';
 
   // Estado em memoria
+  // O diagrama a que estas notas pertencem. Guardado aqui, e nao lido de
+  // `cur` na hora de salvar: clicar no desenho do outro painel muda o foco
+  // ANTES de o editor perder o dele, e a nota pendente iria parar no rele do
+  // outro diagrama.
+  let owner = null;
   let scope = 'relay';   // 'relay' | 'page'
   let scopePage = null;  // safe page id quando scope==='page'
   let cache = { html_relay: '', pages: {} };
@@ -621,9 +746,7 @@ let notesCtl = null;  // expose para hooks externos (page-switch)
 
   // --- Helpers ---
   function pageDisplayName(safe) {
-    if (!safe) return '-';
-    for (const [name, s] of PAGES) if (s === safe) return name;
-    return safe;
+    return safe ? pageNameIn(cur, safe) : '-';
   }
   function currentContent() {
     if (scope === 'relay') return cache.html_relay || '';
@@ -710,8 +833,10 @@ let notesCtl = null;  // expose para hooks externos (page-switch)
     saveTimer = setTimeout(flushSave, 700);
   }
   async function flushSave() {
+    if (saveTimer) clearTimeout(saveTimer);
     saveTimer = null;
     if (scope === 'page' && !scopePage) return;
+    const what = [owner, scope, scopePage].join('|');
     const html = editor.innerHTML;
     if (html === lastSaved) {
       statusEl.className = ''; statusEl.textContent = 'salvo'; return;
@@ -724,12 +849,14 @@ let notesCtl = null;  // expose para hooks externos (page-switch)
       const body = scope === 'relay'
         ? {scope: 'relay', html: html}
         : {scope: 'page', page: scopePage, html: html};
-      const r = await fetch(withD('/note'), {
+      const r = await fetch(withD('/note', owner), {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify(body)
       });
       if (!r.ok) throw new Error('http ' + r.status);
+      // O editor ja' mostra outra nota: esta foi salva, e o "salvo" seria dela.
+      if (what !== [owner, scope, scopePage].join('|')) return;
       lastSaved = html;
       statusEl.className = ''; statusEl.textContent = 'salvo';
     } catch (err) {
@@ -739,9 +866,11 @@ let notesCtl = null;  // expose para hooks externos (page-switch)
   }
 
   async function loadNotes() {
+    const id = owner;
     try {
-      const r = await fetch(withD('/note'));
+      const r = await fetch(withD('/note', id));
       const d = await r.json();
+      if (id !== owner) return;         // o foco mudou durante a viagem
       cache.html_relay = d.html_relay || '';
       cache.pages = d.pages || {};
       // Restaura escopo preferido
@@ -763,8 +892,9 @@ let notesCtl = null;  // expose para hooks externos (page-switch)
   // API exposta para hooks externos (page-switch)
   notesCtl = {
     // Trocar de diagrama troca o rele, e portanto as notas inteiras.
-    reload(safe) {
+    reload(id, safe) {
       if (saveTimer) flushSave();
+      owner = id;
       cache.html_relay = ''; cache.pages = {};
       scopePage = safe || null;
       updatePageTabLabel();
@@ -784,7 +914,7 @@ let notesCtl = null;  // expose para hooks externos (page-switch)
 
   // Define a pagina inicial ANTES de loadNotes() para que o escopo salvo
   // ('page') possa ser restaurado corretamente.
-  scopePage = currentPage || null;
+  scopePage = cur.page || null;
   updatePageTabLabel();
 })();
 
@@ -792,8 +922,6 @@ let notesCtl = null;  // expose para hooks externos (page-switch)
 // Ferramentas: Mouse (select) / Highlighter
 // =============================================================================
 let currentTool = 'select';
-// highlightsState[pageSafeId] = Set(itemIds)
-const highlightsState = {};
 
 (function setupTools() {
   const btnSel = document.getElementById('tool-select');
@@ -821,109 +949,174 @@ const highlightsState = {};
 // =============================================================================
 // Zoom / pan do diagrama
 // O SVG e renderizado com viewBox + preserveAspectRatio, entao basta escalar a
-// largura: zoom 1 = a largura util do #viewer, >1 estoura e o proprio #viewer
+// largura: zoom 1 = a largura util do painel, >1 estoura e o proprio painel
 // (overflow:auto) vira a area de scroll. Como toda a matematica de coordenadas
 // usa getScreenCTM(), marcador/rubber-band continuam corretos em qualquer zoom.
 //
-// Modos:
+// Modos (por painel):
 //   'page'   (padrao) -- pagina inteira ocupando o maximo possivel da tela
 //   'width'           -- ajustado a largura (pode passar da altura -> scroll)
 //   'manual'          -- usuario mexeu no +/-/roda; zoom fixo ate pedir ajuste
 // Nos modos de ajuste o zoom e recalculado a cada troca de pagina e a cada
-// mudanca de tamanho do #viewer (janela, painel lateral, quebra do header).
+// mudanca de tamanho do painel (janela, painel lateral, quebra do header).
+//
+// Vinculados, os dois paineis ficam na mesma ESCALA -- pixels por unidade do
+// desenho -- e nao no mesmo fator de zoom: cada pagina de GLE tem o seu
+// viewBox (75 tamanhos em 148 paginas de quatro reles de uma subestacao) e os
+// paineis podem ter larguras diferentes, entao "100%" nos dois daria dois
+// blocos iguais em tamanhos diferentes, que e' o contrario de comparar.
+//
+// A ROLAGEM nunca e' vinculada: cada painel rola e arrasta sozinho.
 // =============================================================================
-zoomCtl = (function setupZoom() {
-  const viewer  = document.getElementById('viewer');
+const zoomCtl = (function setupZoom() {
   const btnIn   = document.getElementById('zoom-in');
   const btnOut  = document.getElementById('zoom-out');
   const btnPct  = document.getElementById('zoom-level');
   const btnWide = document.getElementById('zoom-fit-width');
   const btnPage = document.getElementById('zoom-fit-page');
-  if (!viewer || !btnIn) return null;
 
   const ZOOM_MIN = 0.15, ZOOM_MAX = 8, STEP = 1.25;
-  const PAD = 24;          // padding do #viewer (12px de cada lado)
+  const PAD = 24;          // padding do painel (12px de cada lado)
   const SAFETY = 0.995;    // folga pra barra de rolagem não reaparecer
   const ZOOM_KEY = 'sel411-gle-zoom';
   const MODE_KEY = 'sel411-gle-zoom-mode';
-  let zoom = 1;
-  let mode = 'page';
 
+  // O cabecalho mostra o zoom do painel em foco.
   function render() {
-    viewer.style.setProperty('--gle-zoom', String(zoom));
-    btnPct.textContent = Math.round(zoom * 100) + '%';
-    btnIn.disabled  = zoom >= ZOOM_MAX - 1e-6;
-    btnOut.disabled = zoom <= ZOOM_MIN + 1e-6;
-    btnWide.classList.toggle('active', mode === 'width');
-    btnPage.classList.toggle('active', mode === 'page');
+    btnPct.textContent = Math.round(cur.zoom * 100) + '%';
+    btnIn.disabled  = cur.zoom >= ZOOM_MAX - 1e-6;
+    btnOut.disabled = cur.zoom <= ZOOM_MIN + 1e-6;
+    btnWide.classList.toggle('active', cur.mode === 'width');
+    btnPage.classList.toggle('active', cur.mode === 'page');
     try {
-      localStorage.setItem(ZOOM_KEY, String(zoom));
-      localStorage.setItem(MODE_KEY, mode);
+      localStorage.setItem(ZOOM_KEY, String(cur.zoom));
+      localStorage.setItem(MODE_KEY, cur.mode);
     } catch (e) {}
   }
 
-  // anchor = {clientX, clientY} -- ponto da tela que deve continuar sob o cursor
-  function setZoom(z, anchor) {
-    const prev = zoom;
-    zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z));
-    if (Math.abs(zoom - prev) < 1e-9) { render(); return; }
-    const rect = viewer.getBoundingClientRect();
-    const ax = anchor ? anchor.clientX - rect.left : viewer.clientWidth / 2;
-    const ay = anchor ? anchor.clientY - rect.top  : viewer.clientHeight / 2;
-    // posicao do ponto no conteudo, normalizada pelo zoom anterior
-    const cx = (viewer.scrollLeft + ax) / prev;
-    const cy = (viewer.scrollTop  + ay) / prev;
-    render();
-    viewer.scrollLeft = cx * zoom - ax;
-    viewer.scrollTop  = cy * zoom - ay;
+  function put(p, z) {
+    p.zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z));
+    p.view.style.setProperty('--gle-zoom', String(p.zoom));
   }
 
-  function manualZoom(z, anchor) {
-    mode = 'manual';
-    setZoom(z, anchor);
+  // O painel que acompanha `p`, se houver um e eles estiverem vinculados.
+  function mateOf(p) { return linked ? otherPane(p) : null; }
+
+  function viewBoxOf(p) {
+    const svg = p.view.querySelector('svg');
+    const vb = svg ? (svg.getAttribute('viewBox') || '').split(/[\s,]+/).map(Number) : [];
+    return (vb.length === 4 && vb[2] && vb[3]) ? {w: vb[2], h: vb[3]} : null;
+  }
+
+  // A largura que o desenho tem para ocupar. Com a pagina inteira a' vista nao
+  // ha' barra de rolagem, entao conta a caixa inteira: medir com `clientWidth`
+  // enquanto a barra do desenho ANTERIOR ainda esta ali da' um ajuste que so'
+  // cabe com a barra -- e ela fica para sempre, sem nada para rolar.
+  function roomW(p) {
+    return (p.mode === 'page' ? p.view.offsetWidth : p.view.clientWidth) - PAD;
+  }
+
+  // Pixels de tela por unidade do desenho, e o fator que da' essa escala.
+  function unitAt1(p) {
+    const vb = viewBoxOf(p);
+    const w = roomW(p);
+    return vb && w > 0 ? w / vb.w : null;
+  }
+  function scaleOf(p) {
+    const u = unitAt1(p);
+    return u === null ? null : p.zoom * u;
+  }
+  function zoomAtScale(p, scale) {
+    const u = unitAt1(p);
+    return u === null || scale === null ? p.zoom : scale / u;
+  }
+
+  // Muda o zoom de UM painel mantendo um ponto no lugar.
+  // anchor = {clientX, clientY} -- ponto da tela que deve continuar sob o
+  // cursor; sem ele, o centro do painel.
+  function zoomAround(p, z, anchor) {
+    const view = p.view;
+    const prev = p.zoom;
+    const rect = view.getBoundingClientRect();
+    const ax = anchor ? anchor.clientX - rect.left : view.clientWidth / 2;
+    const ay = anchor ? anchor.clientY - rect.top  : view.clientHeight / 2;
+    // posicao do ponto no conteudo, normalizada pelo zoom anterior
+    const cx = (view.scrollLeft + ax) / prev;
+    const cy = (view.scrollTop  + ay) / prev;
+    put(p, z);
+    if (Math.abs(p.zoom - prev) < 1e-9) return;
+    view.scrollLeft = cx * p.zoom - ax;
+    view.scrollTop  = cy * p.zoom - ay;
+  }
+
+  function manualZoom(p, z, anchor) {
+    p.mode = 'manual';
+    zoomAround(p, z, anchor);
+    const q = mateOf(p);
+    if (q) {
+      q.mode = 'manual';
+      zoomAround(q, zoomAtScale(q, scaleOf(p)));
+    }
+    render();
   }
 
   // Zoom que faz a pagina inteira caber. Usa a proporcao do viewBox (e nao a
   // altura medida) pra nao depender do zoom atual nem da barra de rolagem.
-  function pageZoom() {
-    const svg = viewer.querySelector('svg');
-    if (!svg) return null;
-    const vb = (svg.getAttribute('viewBox') || '').split(/[\s,]+/).map(Number);
-    if (vb.length !== 4 || !vb[2] || !vb[3]) return null;
-    const aspect = vb[3] / vb[2];                     // altura/largura do desenho
-    const availW = viewer.clientWidth  - PAD;
-    const availH = viewer.clientHeight - PAD;
+  function pageZoom(p) {
+    const vb = viewBoxOf(p);
+    if (!vb) return null;
+    const aspect = vb.h / vb.w;                       // altura/largura do desenho
+    const availW = roomW(p);
+    const availH = p.view.offsetHeight - PAD;
     if (availW <= 0 || availH <= 0) return null;
     // largura(z) = availW*z  ->  altura(z) = availW*z*aspect <= availH
     return Math.min(1, (availH / (availW * aspect)) * SAFETY);
   }
-
-  // Aplica o modo de ajuste corrente (no-op em 'manual')
-  function applyFit(force) {
-    if (mode === 'manual' && !force) return;
-    const z = mode === 'width' ? 1 : pageZoom();
-    if (z === null) return;
-    const prev = zoom;
-    zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z));
-    render();
-    if (Math.abs(zoom - prev) > 1e-9) { viewer.scrollTop = 0; viewer.scrollLeft = 0; }
+  function fitZoom(p) {
+    if (p.mode !== 'width') return pageZoom(p);
+    return unitAt1(p) === null ? null : 1;          // sem desenho, nada a ajustar
   }
 
-  function fitPage()  { mode = 'page';  applyFit(true); }
-  function fitWidth() { mode = 'width'; applyFit(true); }
+  // Reaplica o modo de `p`. Vinculados, os dois ficam na MENOR das duas
+  // escalas de ajuste: e' a maior em que nenhum dos desenhos estoura.
+  function refit(p) {
+    const q = mateOf(p);
+    if (q) q.mode = p.mode;
+    if (p.mode === 'manual') {
+      if (q) zoomAround(q, zoomAtScale(q, scaleOf(p)));
+      render();
+      return;
+    }
+    let z = fitZoom(p);
+    if (z === null) return;
+    if (q) {
+      const zq = fitZoom(q);
+      if (zq !== null) {
+        const scale = Math.min(z * unitAt1(p), zq * unitAt1(q));
+        z = zoomAtScale(p, scale);
+        // So' a escala do vizinho muda; o lugar em que ele esta, nao.
+        zoomAround(q, zoomAtScale(q, scale));
+      }
+    }
+    const prev = p.zoom;
+    put(p, z);
+    if (Math.abs(p.zoom - prev) > 1e-9) { p.view.scrollTop = 0; p.view.scrollLeft = 0; }
+    render();
+  }
 
-  btnIn  .addEventListener('click', () => manualZoom(zoom * STEP));
-  btnOut .addEventListener('click', () => manualZoom(zoom / STEP));
+  function setMode(mode) {
+    cur.mode = mode;
+    refit(cur);
+    render();
+  }
+  function fitPage()  { setMode('page'); }
+  function fitWidth() { setMode('width'); }
+
+  btnIn  .addEventListener('click', () => manualZoom(cur, cur.zoom * STEP));
+  btnOut .addEventListener('click', () => manualZoom(cur, cur.zoom / STEP));
   btnPct .addEventListener('click', fitPage);
   btnWide.addEventListener('click', fitWidth);
   btnPage.addEventListener('click', fitPage);
-
-  // Ctrl/Cmd + roda = zoom ancorado no cursor
-  viewer.addEventListener('wheel', (e) => {
-    if (!e.ctrlKey && !e.metaKey) return;
-    e.preventDefault();
-    manualZoom(zoom * Math.exp(-e.deltaY * 0.0015), {clientX: e.clientX, clientY: e.clientY});
-  }, {passive: false});
 
   // Atalhos: + / - / 0 (pagina inteira) / 9 (largura)
   document.addEventListener('keydown', (e) => {
@@ -931,27 +1124,36 @@ zoomCtl = (function setupZoom() {
     const t = e.target;
     const tag = (t && t.tagName) || '';
     if (tag === 'INPUT' || tag === 'TEXTAREA' || (t && t.isContentEditable)) return;
-    if (e.key === '+' || e.key === '=') { e.preventDefault(); manualZoom(zoom * STEP); }
-    else if (e.key === '-' || e.key === '_') { e.preventDefault(); manualZoom(zoom / STEP); }
+    if (e.key === '+' || e.key === '=') { e.preventDefault(); manualZoom(cur, cur.zoom * STEP); }
+    else if (e.key === '-' || e.key === '_') { e.preventDefault(); manualZoom(cur, cur.zoom / STEP); }
     else if (e.key === '0') { e.preventDefault(); fitPage(); }
     else if (e.key === '9') { e.preventDefault(); fitWidth(); }
   });
 
-  // Reajusta quando o #viewer muda de tamanho (janela, painel lateral oculto,
-  // header quebrando linha). Debounce por rAF; em 'manual' nao faz nada.
-  let rafId = null, lastW = 0, lastH = 0;
+  // Reajusta quando um painel muda de tamanho (janela, painel lateral oculto,
+  // header quebrando linha, divisoria). Debounce por rAF; em 'manual' um
+  // painel sozinho nao faz nada, e dois vinculados so' reacertam o vizinho.
+  function refitAll() {
+    if (isSplit() && linked) refit(cur);
+    else shown.forEach(refit);
+  }
+  let rafId = null;
   const onResize = () => {
     if (rafId) return;
     rafId = requestAnimationFrame(() => {
       rafId = null;
-      const w = viewer.clientWidth, h = viewer.clientHeight;
-      if (Math.abs(w - lastW) < 2 && Math.abs(h - lastH) < 2) return;
-      lastW = w; lastH = h;
-      applyFit(false);
+      let moved = false;
+      for (const p of shown) {
+        const w = p.view.clientWidth, h = p.view.clientHeight;
+        if (Math.abs(w - (p.lastW || 0)) < 2 && Math.abs(h - (p.lastH || 0)) < 2) continue;
+        p.lastW = w; p.lastH = h;
+        moved = true;
+      }
+      if (moved) refitAll();
     });
   };
-  if (window.ResizeObserver) new ResizeObserver(onResize).observe(viewer);
-  window.addEventListener('resize', onResize);
+  const sizes = window.ResizeObserver ? new ResizeObserver(onResize) : null;
+  window.addEventListener('resize', () => { reserveStrip(); onResize(); });
 
   // --- Pan: arrastar com o botao do meio (qualquer ferramenta) ou com o
   // esquerdo na ferramenta Mouse. So entra em modo pan depois de mover alguns
@@ -959,21 +1161,34 @@ zoomCtl = (function setupZoom() {
   const PAN_THRESHOLD_PX = 4;
   let pan = null;
 
-  viewer.addEventListener('mousedown', (e) => {
-    const middle = e.button === 1;
-    const leftSelect = e.button === 0 && currentTool === 'select' &&
-                       !e.target.closest('.group-checkbox');
-    if (!middle && !leftSelect) return;
-    const scrollable = viewer.scrollWidth  > viewer.clientWidth + 1 ||
-                       viewer.scrollHeight > viewer.clientHeight + 1;
-    if (!scrollable) return;
-    if (middle) e.preventDefault();
-    pan = {
-      x: e.clientX, y: e.clientY,
-      left: viewer.scrollLeft, top: viewer.scrollTop,
-      active: false,
-    };
-  });
+  for (const p of panes) {
+    const view = p.view;
+    if (sizes) sizes.observe(view);
+
+    // Ctrl/Cmd + roda = zoom ancorado no cursor
+    view.addEventListener('wheel', (e) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      manualZoom(p, p.zoom * Math.exp(-e.deltaY * 0.0015), {clientX: e.clientX, clientY: e.clientY});
+    }, {passive: false});
+
+    view.addEventListener('mousedown', (e) => {
+      const middle = e.button === 1;
+      const leftSelect = e.button === 0 && currentTool === 'select' &&
+                         !e.target.closest('.group-checkbox');
+      if (!middle && !leftSelect) return;
+      const scrollable = view.scrollWidth  > view.clientWidth + 1 ||
+                         view.scrollHeight > view.clientHeight + 1;
+      if (!scrollable) return;
+      if (middle) e.preventDefault();
+      pan = {
+        view,
+        x: e.clientX, y: e.clientY,
+        left: view.scrollLeft, top: view.scrollTop,
+        active: false,
+      };
+    });
+  }
 
   document.addEventListener('mousemove', (e) => {
     if (!pan) return;
@@ -984,8 +1199,8 @@ zoomCtl = (function setupZoom() {
       document.body.classList.add('panning');
     }
     e.preventDefault();
-    viewer.scrollLeft = pan.left - dx;
-    viewer.scrollTop  = pan.top  - dy;
+    pan.view.scrollLeft = pan.left - dx;
+    pan.view.scrollTop  = pan.top  - dy;
   });
 
   function endPan() {
@@ -999,21 +1214,38 @@ zoomCtl = (function setupZoom() {
   // Estado inicial: modo salvo (padrao 'page' -- diagrama ja preenchendo a tela)
   try {
     const savedMode = localStorage.getItem(MODE_KEY);
-    if (savedMode === 'width' || savedMode === 'manual') mode = savedMode;
     const saved = parseFloat(localStorage.getItem(ZOOM_KEY));
-    if (mode === 'manual' && isFinite(saved) && saved > 0) {
-      zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, saved));
+    for (const p of panes) {
+      if (savedMode === 'width' || savedMode === 'manual') p.mode = savedMode;
+      if (p.mode === 'manual' && isFinite(saved) && saved > 0) put(p, saved);
     }
   } catch (e) {}
   render();
-  applyFit(false);
   // O layout so esta final depois do primeiro frame (fontes, header quebrando,
   // barra de rolagem do painel) -- reajusta uma vez.
-  requestAnimationFrame(() => applyFit(false));
-  window.addEventListener('load', () => applyFit(false));
+  requestAnimationFrame(refitAll);
+  window.addEventListener('load', refitAll);
 
   return {
-    onPageChange() { applyFit(false); },
+    // Vinculados, quem manda na escala e' o painel em foco -- a ordem em que
+    // os dois desenhos chegam nao pode decidir o tamanho deles.
+    onPageChange(p) { refit(mateOf(p) && viewBoxOf(cur) ? cur : p); },
+    onFocus: render,
+    refit: refitAll,
+    // Dois diagramas acabaram de dividir a tela: cada um perdeu metade da
+    // largura, entao os dois recomecam com a pagina inteira a' vista.
+    onSplit() { for (const p of panes) p.mode = 'page'; },
+    // `change` mexe na LARGURA dos paineis (a divisoria, fechar um deles). O
+    // fator e' relativo a' largura, entao sem isto um desenho com zoom manual
+    // dobraria de tamanho quando o painel ao lado fechasse.
+    keepScale(change) {
+      const before = shown.map(p => [p, p.mode === 'manual' ? scaleOf(p) : null]);
+      change();
+      for (const [p, scale] of before) {
+        if (scale !== null && shown.includes(p)) put(p, zoomAtScale(p, scale));
+      }
+      render();
+    },
   };
 })();
 
@@ -1080,15 +1312,15 @@ function removeLineHighlight(poly) {
   poly.classList.remove('highlighted');
 }
 
-function applyHighlightsForCurrentPage() {
-  const ids = highlightsState[currentPage];
+function applyHighlights(p) {
+  const ids = p.highlights[p.page];
   if (!ids) return;
-  const svg = document.querySelector('#viewer svg');
+  const svg = p.view.querySelector('svg');
   if (!svg) return;
   ids.forEach(itemId => {
     if (itemId.startsWith('c-')) {
-      svg.querySelectorAll('polyline.connection').forEach(p => {
-        if (connectionId(p) === itemId) applyLineHighlight(p);
+      svg.querySelectorAll('polyline.connection').forEach(line => {
+        if (connectionId(line) === itemId) applyLineHighlight(line);
       });
     } else {
       const blk = svg.querySelector(`.symbol-grp#${CSS.escape(itemId)}, .gate-grp#${CSS.escape(itemId)}`);
@@ -1097,28 +1329,35 @@ function applyHighlightsForCurrentPage() {
   });
 }
 
-async function loadHighlights() {
+async function loadHighlights(p) {
+  const id = p.diagram;
   try {
-    const r = await fetch(withD('/highlights'));
+    const r = await fetch(withD('/highlights', id));
     const d = await r.json();
+    if (p.diagram !== id) return;       // o painel ja' mostra outro diagrama
     // Zera antes: os marcadores sao do rele do diagrama, nao do navegador.
-    for (const k of Object.keys(highlightsState)) delete highlightsState[k];
-    const pages = d.pages || {};
-    for (const [pg, items] of Object.entries(pages)) {
-      highlightsState[pg] = new Set(Object.keys(items || {}));
+    p.highlights = {};
+    for (const [pg, items] of Object.entries(d.pages || {})) {
+      p.highlights[pg] = new Set(Object.keys(items || {}));
     }
-    applyHighlightsForCurrentPage();
+    // E tira os que estao desenhados: `applyHighlights` so' adiciona, e um
+    // marcador apagado no painel ao lado (mesmo rele) ficaria neste.
+    p.view.querySelectorAll('.symbol-grp.highlighted, .gate-grp.highlighted')
+      .forEach(removeBlockHighlight);
+    p.view.querySelectorAll('polyline.connection.highlighted')
+      .forEach(removeLineHighlight);
+    applyHighlights(p);
   } catch (e) {
     console.warn('falha ao carregar highlights:', e);
   }
 }
 
-async function postHighlight(page, itemId, highlighted) {
+async function postHighlight(p, itemId, highlighted) {
   try {
-    await fetch(withD('/highlights'), {
+    await fetch(withD('/highlights', p.diagram), {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({page: page, item_id: itemId, highlighted: highlighted})
+      body: JSON.stringify({page: p.page, item_id: itemId, highlighted: highlighted})
     });
   } catch (e) {
     console.warn('falha ao salvar highlight:', e);
@@ -1193,8 +1432,10 @@ function rectIntersectsPolyline(rx0, ry0, rx1, ry1, poly) {
 }
 
 // --- Toggle wrapper (single item) ---
-function toggleHighlight(target) {
-  const set = highlightsState[currentPage] || (highlightsState[currentPage] = new Set());
+// Um retangulo de selecao marca dezenas de itens de uma vez, entao o painel do
+// mesmo rele e' atualizado uma vez so', quando todos estiverem salvos.
+async function toggleHighlight(p, target) {
+  const set = p.highlights[p.page] || (p.highlights[p.page] = new Set());
   const isOn = set.has(target.id);
   if (isOn) {
     set.delete(target.id);
@@ -1205,15 +1446,16 @@ function toggleHighlight(target) {
     if (target.kind === 'block') applyBlockHighlight(target.el);
     else applyLineHighlight(target.el);
   }
-  postHighlight(currentPage, target.id, !isOn);
+  await postHighlight(p, target.id, !isOn);
+  refreshTwin(p, loadHighlights);
 }
-function highlightOn(target) {
-  const set = highlightsState[currentPage] || (highlightsState[currentPage] = new Set());
-  if (set.has(target.id)) return;
+function highlightOn(p, target) {
+  const set = p.highlights[p.page] || (p.highlights[p.page] = new Set());
+  if (set.has(target.id)) return null;
   set.add(target.id);
   if (target.kind === 'block') applyBlockHighlight(target.el);
   else applyLineHighlight(target.el);
-  postHighlight(currentPage, target.id, true);
+  return postHighlight(p, target.id, true);
 }
 
 // --- State machine: mousedown -> [drag] -> mouseup ---
@@ -1221,16 +1463,19 @@ function highlightOn(target) {
   const viewer = document.getElementById('viewer');
   const DRAG_THRESHOLD_PX = 4;   // px de tela
   const LINE_MARGIN_SVG = 5;     // unidades SVG -- área de clique generosa
-  let dragging = null;           // null | {svg, startScreen, startSvg, rubber}
+  let dragging = null;           // null | {pane, svg, startScreen, startSvg, rubber}
 
   viewer.addEventListener('mousedown', (e) => {
     if (currentTool !== 'highlight') return;
     if (e.button !== 0) return;
-    const svg = viewer.querySelector('svg');
+    // So' o desenho: o cabecalho do painel e a divisoria tambem sao `#viewer`.
+    const pane = paneAt(e.target);
+    if (!pane || !pane.view.contains(e.target)) return;
+    const svg = pane.view.querySelector('svg');
     if (!svg) return;
     e.preventDefault();
     dragging = {
-      svg,
+      pane, svg,
       startScreen: {x: e.clientX, y: e.clientY},
       startSvg: svgPointFromEvent(svg, e),
       rubber: null,
@@ -1272,14 +1517,14 @@ function highlightOn(target) {
     if (!drag.moved) {
       // Single click
       if (drag.directTarget) {
-        toggleHighlight(drag.directTarget);
+        toggleHighlight(drag.pane, drag.directTarget);
         return;
       }
       // Click "vazio" -- procura linha proxima dentro da margem
       const near = findNearestLine(drag.svg, drag.startSvg.x, drag.startSvg.y,
                                    LINE_MARGIN_SVG);
       if (near) {
-        toggleHighlight({kind: 'line', el: near, id: connectionId(near)});
+        toggleHighlight(drag.pane, {kind: 'line', el: near, id: connectionId(near)});
       }
       return;
     }
@@ -1290,16 +1535,18 @@ function highlightOn(target) {
     const ry0 = Math.min(drag.startSvg.y, endSvg.y);
     const rx1 = Math.max(drag.startSvg.x, endSvg.x);
     const ry1 = Math.max(drag.startSvg.y, endSvg.y);
+    const saves = [];
     drag.svg.querySelectorAll('.symbol-grp, .gate-grp').forEach(blk => {
       if (rectIntersectsBlock(rx0, ry0, rx1, ry1, blk)) {
-        highlightOn({kind: 'block', el: blk, id: blk.id});
+        saves.push(highlightOn(drag.pane, {kind: 'block', el: blk, id: blk.id}));
       }
     });
     drag.svg.querySelectorAll('polyline.connection').forEach(poly => {
       if (rectIntersectsPolyline(rx0, ry0, rx1, ry1, poly)) {
-        highlightOn({kind: 'line', el: poly, id: connectionId(poly)});
+        saves.push(highlightOn(drag.pane, {kind: 'line', el: poly, id: connectionId(poly)}));
       }
     });
+    Promise.all(saves).then(() => refreshTwin(drag.pane, loadHighlights));
   });
 
   // Esc cancela drag em andamento
@@ -1424,9 +1671,6 @@ function evalConnectorTree(node, digitals) {
 // pinta. Cada no guarda a ultima classe que recebeu (`cls`), entao a pintura
 // e' um diff: numa subestacao em repouso nao ha' escrita nenhuma.
 // =============================================================================
-let pageModel = null;
-let drawnRev = null;
-let drawnPage = null;
 
 //: Qual das tres classes de estado o no ja' carrega. Lido do DOM na compilacao
 //: e nao assumido vazio, porque uma pagina pode voltar do cache do cliente
@@ -1629,6 +1873,8 @@ function setHeaderTitle(relay, gle) {
   const g  = document.getElementById('gle-name');
   if (h1) { h1.textContent = relay || 'Graphical Logic Viewer'; h1.title = relay || ''; }
   if (g)  { g.textContent = gle || ''; g.title = gle || ''; g.hidden = !gle; }
+  document.getElementById('panel-who').textContent =
+    [relay, gle].filter(Boolean).join(' · ');
 }
 
 // A pastilha de estado corta com reticencias, entao o texto inteiro vai
@@ -1651,8 +1897,10 @@ const MAP_SOURCE_LABELS = {
 // 100% numa pagina de GOOSE e perto de 50% numa de CS89/LED, e um numero so'
 // pro diagrama inteiro pareceria tranquilizador bem onde importa menos.
 // `coverage: null` (telnet) nao vira badge nenhum, nem "0/0".
-function renderPollStatus(values) {
-  const mms = activeScanMode === 'mms';
+function renderPollStatus(p) {
+  if (p !== cur) return;               // o cabecalho e' do painel em foco
+  const values = p.values;
+  const mms = p.scanMode === 'mms';
   pollCtl.hidden = !mms;
   if (!mms) { pollStatus.textContent = ''; return; }
   const parts = [];
@@ -1665,23 +1913,24 @@ function renderPollStatus(values) {
     const src = MAP_SOURCE_LABELS[values.coverage.source];
     if (src) parts.push(src);
   }
-  if (periodNotice) parts.push(periodNotice);
+  if (p.periodNotice) parts.push(p.periodNotice);
   pollStatus.textContent = parts.length ? 'MMS · ' + parts.join(' · ') : '';
 }
 
 pollMs.addEventListener('change', async () => {
+  const p = cur;
   const requested = parseInt(pollMs.value, 10);
   if (!Number.isFinite(requested)) return;
   let d;
   try {
-    const r = await fetch(withD('/period'), {
+    const r = await fetch(withD('/period', p.diagram), {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({interval_ms: requested}),
     });
     d = await r.json();
   } catch (e) {
-    periodNotice = 'falha ao aplicar: ' + e;
-    renderPollStatus(lastValues);
+    p.periodNotice = 'falha ao aplicar: ' + e;
+    renderPollStatus(p);
     return;
   }
   // O servidor devolve o que REALMENTE aplicou: sem leitura ativa pra
@@ -1690,12 +1939,15 @@ pollMs.addEventListener('change', async () => {
   // `null`, e nao "se for verdadeiro": 0 e' um periodo valido ("o mais
   // rapido que der"), e `if (d.interval_ms)` deixaria no campo o que o
   // usuario digitou -- inclusive um negativo que o servidor cortou em 0.
-  if (d.interval_ms != null) pollMs.value = d.interval_ms;
+  if (d.interval_ms != null) {
+    p.intervalMs = d.interval_ms;
+    if (p === cur) pollMs.value = d.interval_ms;
+  }
   // A tela acompanha na hora, sem esperar a proxima volta de `refreshTabs`.
-  setScreenPace(d.interval_ms);
-  periodNotice = d.status === 'aplicado' ? null
+  setScreenPace();
+  p.periodNotice = d.status === 'aplicado' ? null
     : (d.status || 'recusado') + (d.reason ? ': ' + d.reason : '');
-  renderPollStatus(lastValues);
+  renderPollStatus(p);
 });
 
 // =============================================================================
@@ -1721,48 +1973,46 @@ pollMs.addEventListener('change', async () => {
 // Medido no Chrome, na pagina mais pesada do corpus (118 elementos, 83
 // conexoes, 588 nos SVG), com recalc e layout dentro da conta.
 // =============================================================================
-let _pendingValues = null;
-let _drawRaf = null;
-let _lastKnownCount = 0;
-
-function applyValues(values) {
+function applyValues(p, values) {
   if (!values) return;
-  _pendingValues = values;
-  if (_drawRaf === null) _drawRaf = requestAnimationFrame(_flushDraw);
+  p.pending = values;
+  if (p.raf === null) p.raf = requestAnimationFrame(() => _flushDraw(p));
 }
 
-function _flushDraw() {
-  _drawRaf = null;
-  const values = _pendingValues;
-  _pendingValues = null;
-  if (values) drawValues(values);
+function _flushDraw(p) {
+  p.raf = null;
+  const values = p.pending;
+  p.pending = null;
+  if (values) drawValues(p, values);
 }
 
 //: Forca a proxima pintura mesmo que `rev` nao tenha mudado. Uma pagina nova
-//: (ou uma que voltou do cache) tem o SVG inteiro por pintar.
-function invalidateDrawing() {
-  drawnRev = null;
-  drawnPage = null;
+//: (ou uma que voltou do cache) tem o SVG inteiro por pintar, e um painel que
+//: ganhou o foco tem os paineis laterais por preencher.
+function invalidateDrawing(p) {
+  p.drawnRev = null;
+  p.drawnPage = null;
 }
 
-function drawValues(values) {
-  const svg = document.querySelector('#viewer svg');
+function drawValues(p, values) {
+  const svg = p.view.querySelector('svg');
   if (!svg) return;
   // Um SVG diferente e' uma pagina diferente: recompila e pinta tudo.
-  if (!pageModel || pageModel.svg !== svg) {
-    pageModel = compilePage(svg);
-    invalidateDrawing();
+  if (!p.model || p.model.svg !== svg) {
+    p.model = compilePage(svg);
+    invalidateDrawing(p);
   }
 
-  if (values.rev == null || values.rev !== drawnRev || values.page !== drawnPage) {
-    _repaint(values, pageModel);
-    drawnRev = values.rev;
-    drawnPage = values.page;
+  if (values.rev == null || values.rev !== p.drawnRev || values.page !== p.drawnPage) {
+    _repaint(p, values);
+    p.drawnRev = values.rev;
+    p.drawnPage = values.page;
   }
-  _renderStatusBadge(values);
+  _renderStatusBadge(p, values);
 }
 
-function _repaint(values, model) {
+function _repaint(p, values) {
+  const model = p.model;
   // Normaliza: digitais com valor null = indeterminado. Chaves em UPPER, que
   // e' como o modelo compilado guarda os nomes.
   const digitalsU = {};
@@ -1787,9 +2037,6 @@ function _repaint(values, model) {
   }
 
   const val = evaluateModel(model, digitalsU, analogsU, netValue);
-  renderConnectorsPanel(values.connectors || {}, netValue, digitalsU,
-                        values.page || '');
-
   // Blocos. Constantes e analogicos tem estilo proprio e nao recebem
   // bit-0/bit-1/bit-unknown; a classe vazia e' o que os deixa neutros.
   for (const n of model.nodes) {
@@ -1833,12 +2080,19 @@ function _repaint(values, model) {
     }
   }
 
+  _paintInlineAnalogs(values, model);
+
   // Paineis: distingue conhecidos/desconhecidos.
   const known = Object.entries(values.digitals || {}).filter(([k, v]) => v !== null);
   const unknown = Object.entries(values.digitals || {}).filter(([k, v]) => v === null);
   const active = known.filter(([k, v]) => v === 1).map(([k]) => k).sort();
   const inactive_count = known.filter(([k, v]) => v === 0).length;
-  _lastKnownCount = known.length;
+  p.knownCount = known.length;
+
+  // Daqui para baixo e' a coluna ao lado, que e' uma so': do painel em foco.
+  if (p !== cur) return;
+  renderConnectorsPanel(values.connectors || {}, netValue, digitalsU,
+                        values.page || '');
 
   document.getElementById('bit-counts').innerHTML =
     `<div>Total da página: <b>${values.page_bits_total || Object.keys(values.digitals || {}).length}</b></div>` +
@@ -1855,24 +2109,22 @@ function _repaint(values, model) {
                           (unknown.length > 30 ? `<div style="color:#888">+${unknown.length-30} mais...</div>` : '') :
                           '<div class="v-inactive">(nenhum)</div>';
 
-  _renderAnalogs(values, model);
+  _renderAnalogsPanel(values);
 }
 
-function _renderAnalogs(values, model) {
-  const analogEntries = Object.entries(values.analogs || {});
-  const analogGroupsMeta = values.analog_groups || {};
-  const fmtAnalog = (v) => {
-    if (v === null || v === undefined) return 'N/A';
-    if (typeof v === 'number') {
-      const abs = Math.abs(v);
-      if (abs >= 1000 || abs < 0.01) return v.toExponential(2);
-      return v.toFixed(2);
-    }
-    return String(v);
-  };
+function fmtAnalog(v) {
+  if (v === null || v === undefined) return 'N/A';
+  if (typeof v === 'number') {
+    const abs = Math.abs(v);
+    if (abs >= 1000 || abs < 0.01) return v.toExponential(2);
+    return v.toFixed(2);
+  }
+  return String(v);
+}
 
-  // 1) Valores inline nos SYMBOLs analogicos. A lista vem do modelo compilado;
-  // era mais uma varredura `[data-analog]` do SVG inteiro por leitura.
+// Valores inline nos SYMBOLs analogicos. A lista vem do modelo compilado; era
+// mais uma varredura `[data-analog]` do SVG inteiro por leitura.
+function _paintInlineAnalogs(values, model) {
   for (const n of model.analogNodes) {
     const entry = values.analogs ? values.analogs[n.analog] : null;
     let val = null;
@@ -1891,8 +2143,12 @@ function _renderAnalogs(values, model) {
     }
     if (n.analogRect) n.analogRect.classList.toggle('has-value', hasValue);
   }
+}
 
-  // 2) Painel agrupado por familia.
+// Painel agrupado por familia.
+function _renderAnalogsPanel(values) {
+  const analogEntries = Object.entries(values.analogs || {});
+  const analogGroupsMeta = values.analog_groups || {};
   const panelEl = document.getElementById('analog-values');
   if (analogEntries.length === 0) {
     panelEl.innerHTML = '-';
@@ -1926,7 +2182,7 @@ function _renderAnalogs(values, model) {
   }
 }
 
-function _renderStatusBadge(values) {
+function _renderStatusBadge(p, values) {
   // A idade vem PRONTA do servidor (`LiveState.snapshot`), medida la' com o
   // relogio monotonico. Era `Date.now()/1000 - values.ts`: uma subtracao
   // entre DOIS relogios diferentes -- medido nesta maquina, o do WSL (onde
@@ -1939,23 +2195,32 @@ function _renderStatusBadge(values) {
   // e' justamente com o rele parado que alguem quer saber quao velha ela e'.
   const age = values.age;
   const known = (values.page_bits_known != null)
-    ? values.page_bits_known : _lastKnownCount;
+    ? values.page_bits_known : p.knownCount;
+  // Dois textos: o inteiro vai para a pastilha do cabecalho, que e' do painel
+  // em foco; o curto para o cabecalho do proprio painel.
+  const say = (cls, text, brief) => {
+    if (p === cur) setStatus(cls, text);
+    setPaneState(p, cls === 'status error', brief, text);
+  };
   if (values.error) {
-    setStatus('status error', `ERRO: ${values.error}`);
+    say('status error', `ERRO: ${values.error}`, `ERRO: ${values.error}`);
   } else if (values.connected === false) {
     // Diagrama aberto e desconectado: nao ha leitura nenhuma, entao nao faz
     // sentido falar em "valores antigos" -- nem medir idade de um ts zerado.
-    setStatus('status stale',
-              `desconectado · ${values.page_bits_total || 0} bits indeterminados`);
+    say('status stale',
+        `desconectado · ${values.page_bits_total || 0} bits indeterminados`,
+        'desconectado');
   } else if (values.status === 'connecting') {
-    setStatus('status stale', 'conectando ao relé...');
+    say('status stale', 'conectando ao relé...', 'conectando...');
   } else if (age == null) {
-    setStatus('status stale', 'ainda sem leitura');
+    say('status stale', 'ainda sem leitura', 'sem leitura');
   } else if (age > 5) {
-    setStatus('status stale', `valores antigos (${age.toFixed(1)}s atras)`);
+    say('status stale', `valores antigos (${age.toFixed(1)}s atras)`,
+        `valores antigos (${age.toFixed(1)}s)`);
   } else {
-    setStatus('status',
-              `ao vivo · ${age.toFixed(1)}s · ${known}/${(values.page_bits_total||known)} bits conhecidos`);
+    say('status',
+        `ao vivo · ${age.toFixed(1)}s · ${known}/${(values.page_bits_total||known)} bits conhecidos`,
+        `ao vivo · ${age.toFixed(1)}s`);
   }
 }
 
@@ -1976,60 +2241,67 @@ function _renderStatusBadge(values) {
 //
 // O polling continua aqui inteiro, como RESERVA: um navegador sem EventSource,
 // ou um stream que fechou de vez, nao pode deixar a tela parada.
+//
+// Um stream por PAINEL: com dois diagramas lado a lado sao duas conexoes
+// abertas, e o navegador da' 6 por servidor, somando todas as abas dele.
 // =============================================================================
-let evtSource = null;
-let streamKey = '';          // "diagrama|pagina" que o stream atual segue
-let streamGaveUp = false;    // um fechamento definitivo devolve a tela ao poll
-
-function stopStream() {
-  if (evtSource) { evtSource.close(); evtSource = null; }
-  streamKey = '';
+function stopStream(p) {
+  if (p.stream) { p.stream.close(); p.stream = null; }
+  p.streamKey = '';
 }
 
-function startStream() {
-  if (!window.EventSource || streamGaveUp) return false;
-  const key = `${activeDiagram}|${currentPage}`;
-  if (evtSource && streamKey === key) return true;   // ja' e' esse
-  stopStream();
-  streamKey = key;
+function startStream(p) {
+  if (!window.EventSource || p.gaveUp) return false;
+  const key = `${p.diagram}|${p.page}`;
+  if (p.stream && p.streamKey === key) return true;  // ja' e' esse
+  stopStream(p);
+  p.streamKey = key;
   // `MOUNT_URL` a mao: o shim de prefixo do `mount.py` remenda `fetch` e
   // `XMLHttpRequest`, e `EventSource` nao e' nenhum dos dois -- sem isto a
   // conexao vai para `/events` na raiz, onde o dispatcher responde 404 e a
   // tela cai no polling sem ninguem entender por que.
-  const raw = withD('/events?page=' + encodeURIComponent(currentPage));
+  const raw = withD('/events?page=' + encodeURIComponent(p.page), p.diagram);
   const src = new EventSource(window.MOUNT_URL ? window.MOUNT_URL(raw) : raw);
-  evtSource = src;
+  p.stream = src;
   src.onmessage = (ev) => {
-    if (evtSource !== src) return;                   // stream velho
+    if (p.stream !== src) return;                    // stream velho
     let v;
     try { v = JSON.parse(ev.data); } catch (e) { return; }
-    lastValues = v;
-    applyValues(v);
-    renderPollStatus(v);
+    takeValues(p, v);
   };
   src.onerror = () => {
     // O EventSource reconecta sozinho quando o servidor encerra o stream no
     // seu tempo maximo -- isso e' normal e nao e' erro. So' desistimos quando
     // ele fecha de vez, e ai o polling assume para a tela nao congelar.
     if (src.readyState !== EventSource.CLOSED) return;
-    if (evtSource === src) { evtSource = null; streamKey = ''; }
-    streamGaveUp = true;
+    if (p.stream !== src) return;                    // stream velho
+    p.stream = null; p.streamKey = '';
+    p.gaveUp = true;
     console.warn('/events fechou; voltando ao polling');
     valuesTick();
   };
   return true;
 }
 
-async function pollValues() {
+function takeValues(p, v) {
+  p.values = v;
+  applyValues(p, v);
+  renderPollStatus(p);
+}
+
+async function pollValues(p) {
+  const id = p.diagram, page = p.page;
   try {
     // Filtra no backend pela pagina atual (economiza payload JSON)
-    const r = await fetch(withD('/values?page=' + encodeURIComponent(currentPage)));
+    const r = await fetch(withD('/values?page=' + encodeURIComponent(page), id));
     const v = await r.json();
-    lastValues = v;
-    applyValues(v);
-    renderPollStatus(v);
+    // O painel mudou de diagrama ou de pagina durante a viagem: sao os bits de
+    // outro desenho.
+    if (p.diagram !== id || p.page !== page) return;
+    takeValues(p, v);
   } catch (e) {
-    setStatus('status error', `falha de polling: ${e}`);
+    if (p === cur) setStatus('status error', `falha de polling: ${e}`);
+    setPaneState(p, true, 'falha de polling', `falha de polling: ${e}`);
   }
 }
 
@@ -2047,7 +2319,8 @@ async function pollValues() {
 // leituras morriam sem nunca chegar ao desenho.
 //
 // Agora a tela segue o periodo de leitura do PROPRIO diagrama (`interval_ms`,
-// que `tab()` e `meta()` ja mandavam pro controle de periodo), preso entre:
+// que `tab()` e `meta()` ja mandavam pro controle de periodo; com dois na tela,
+// o mais rapido dos dois), preso entre:
 //   - piso de 100 ms, que e' orcamento de REPINTURA e nao limite de
 //     protocolo: 0,8 ms a cada 100 ms e' ~1% de uma CPU. E' a razao de o piso
 //     existir aqui depois de ter sido removido do polling MMS -- la o custo e'
@@ -2062,34 +2335,36 @@ async function pollValues() {
 const SCREEN_MIN_MS = 100, SCREEN_MAX_MS = 500;
 let screenMs = SCREEN_MAX_MS;
 let valuesTimer = null;
-let valuesInFlight = false;
 
-function setScreenPace(readMs) {
-  const ms = Number(readMs);
-  screenMs = Number.isFinite(ms) && ms > 0
-    ? Math.min(SCREEN_MAX_MS, Math.max(SCREEN_MIN_MS, ms))
+function setScreenPace() {
+  const ms = shown.map(p => Number(p.intervalMs)).filter(v => Number.isFinite(v) && v > 0);
+  screenMs = ms.length
+    ? Math.min(SCREEN_MAX_MS, Math.max(SCREEN_MIN_MS, Math.min(...ms)))
     : SCREEN_MAX_MS;
 }
 
 // Duas guardas que o `setInterval` nao tinha, e que so' aparecem quando a
-// cadencia sobe. (a) `valuesInFlight`: o `setInterval` disparava mesmo com a
+// cadencia sobe. (a) `polling`: o `setInterval` disparava mesmo com a
 // volta anterior em voo, e a 10 Hz isso empilha requisicoes em vez de
 // adiantar a tela. (b) o proximo tique e' agendado ANTES do `await`: um fetch
 // pendurado (servidor ocupado, rede da subestacao) nao pode parar o relogio
 // da tela -- que e' justamente o que um `await` no comeco da volta faria.
-async function valuesTick() {
-  // Enquanto o `/events` esta de pe' ele e' quem alimenta a tela: um poll em
-  // paralelo faria o mesmo trabalho duas vezes e desfaria o ganho. O tique
-  // simplesmente nao se reagenda, e `startStream`/`onerror` sao os dois
-  // pontos que o trazem de volta.
-  if (evtSource) { valuesTimer = null; return; }
+function valuesTick() {
+  // Uma volta so': sem isto o `onerror` de um painel abriria uma segunda
+  // corrente de tiques ao lado da que ja' serve o outro.
+  clearTimeout(valuesTimer);
+  valuesTimer = null;
+  // Enquanto o `/events` esta de pe' ele e' quem alimenta o painel: um poll em
+  // paralelo faria o mesmo trabalho duas vezes e desfaria o ganho. Com todos
+  // os paineis no stream o tique simplesmente nao se reagenda, e o `onerror`
+  // e' o ponto que o traz de volta.
+  const waiting = shown.filter(p => !p.stream);
+  if (!waiting.length) return;
   valuesTimer = setTimeout(valuesTick, screenMs);
-  if (valuesInFlight) return;
-  valuesInFlight = true;
-  try {
-    await pollValues();
-  } finally {
-    valuesInFlight = false;
+  for (const p of waiting) {
+    if (p.polling || !p.page) continue;
+    p.polling = true;
+    pollValues(p).finally(() => { p.polling = false; });
   }
 }
 
@@ -2146,7 +2421,7 @@ const unreachCtl = (function () {
   function paint(data) {
     names = data.names || [];
     txtLink.href = MOUNT + '/unreachable.txt'
-                 + (activeDiagram ? '?d=' + encodeURIComponent(activeDiagram) : '');
+                 + (cur.diagram ? '?d=' + encodeURIComponent(cur.diagram) : '');
     if (!data.available) {
       // Desconectado, sem mapa ou sem DNA: um "0" aqui leria como "está tudo
       // no relé" numa tela em que ninguém leu nada.
@@ -2168,10 +2443,12 @@ const unreachCtl = (function () {
   }
 
   async function refresh() {
+    const id = cur.diagram;
     try {
-      const r = await fetch(withD('/unreachable'), { cache: 'no-store' });
+      const r = await fetch(withD('/unreachable', id), { cache: 'no-store' });
       if (!r.ok) throw new Error('HTTP ' + r.status);
-      paint(await r.json());
+      const data = await r.json();
+      if (id === cur.diagram) paint(data);   // senao e' a lista de outro rele
     } catch (e) {
       console.warn('falha ao buscar as variáveis fora do modelo:', e);
     }
@@ -2194,8 +2471,8 @@ const unreachCtl = (function () {
   details.addEventListener('toggle', () => { if (details.open) refresh(); });
 
   function keyNow() {
-    const t = tabFromId(activeDiagram);
-    return activeDiagram + ':' + (t ? t.status + ':' + t.connected : '-');
+    const t = tabFromId(cur.diagram);
+    return cur.diagram + ':' + (t ? t.status + ':' + t.connected : '-');
   }
 
   return {
@@ -2330,7 +2607,7 @@ addressCtl = (function () {
   }
 
   function url() {
-    return withD('/addresses?page=' + encodeURIComponent(currentPage));
+    return withD('/addresses?page=' + encodeURIComponent(cur.page));
   }
 
   async function refresh() {
@@ -2362,6 +2639,7 @@ addressCtl = (function () {
     if (!inp || inp.type !== 'radio') return;
     busy = true;
     seq++;
+    const id = cur.diagram;
     try {
       const r = await fetch(url(), {
         method: 'POST',
@@ -2369,6 +2647,9 @@ addressCtl = (function () {
         body: JSON.stringify({ bit: inp.dataset.bit, ref: inp.value }),
       });
       const text = await r.text();
+      // O foco foi para o outro painel: a escolha ja' vale no servidor, e o que
+      // falta e' mostrar os enderecos de quem esta em foco agora.
+      if (id !== cur.diagram) { lastText = null; return; }
       if (!r.ok) {
         let msg = 'falha ao trocar o endereço (HTTP ' + r.status + ')';
         try { msg = JSON.parse(text).error || msg; } catch (_) { /* corpo nao-JSON */ }
@@ -2399,8 +2680,8 @@ addressCtl = (function () {
   });
 
   function keyNow() {
-    const t = tabFromId(activeDiagram);
-    return activeDiagram + ':' + (t ? t.status + ':' + t.connected : '-');
+    const t = tabFromId(cur.diagram);
+    return cur.diagram + ':' + (t ? t.status + ':' + t.connected : '-');
   }
 
   return {
@@ -2430,13 +2711,21 @@ function renderTabs() {
   TABS.forEach(t => {
     const el = document.createElement('button');
     el.type = 'button';
-    el.className = 'tab' + (t.id === activeDiagram ? ' active' : '');
+    const at = shown.indexOf(paneOf(t.id));
+    el.className = 'tab' + (t.id === cur.diagram ? ' active' : at >= 0 ? ' shown' : '');
     el.setAttribute('data-status', t.status);
     el.setAttribute('data-id', t.id);
-    el.title = t.error || `${t.relay} · ${t.gle} · ${t.ip || 'sem IP'}`;
+    el.title = (t.error || `${t.relay} · ${t.gle} · ${t.ip || 'sem IP'}`)
+      + (TABS.length > 1 ? '\nArraste para o desenho para ver dois lado a lado' : '');
     const dot = document.createElement('span');
     dot.className = 'dot';
     el.appendChild(dot);
+    if (isSplit() && at >= 0) {
+      const side = document.createElement('span');
+      side.className = 'side ' + (at ? 'right' : 'left');
+      side.title = at ? 'No painel da direita' : 'No painel da esquerda';
+      el.appendChild(side);
+    }
     const name = document.createElement('span');
     name.className = 'label';
     name.textContent = t.relay + ' · ' + t.gle;
@@ -2453,6 +2742,22 @@ function renderTabs() {
       sh.title = t.refs + ' diagramas dividem esta conexão';
       el.appendChild(sh);
     }
+    if (at < 0) {
+      // O mesmo que arrastar, para quem nao arrasta.
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'beside';
+      b.title = 'Abrir ao lado';
+      b.setAttribute('aria-label', 'Abrir ao lado');
+      b.innerHTML = '<svg width="13" height="10" viewBox="0 0 13 10" aria-hidden="true">'
+        + '<rect x=".5" y=".5" width="12" height="9" fill="none" stroke="currentColor"/>'
+        + '<rect x="7" y="1" width="5" height="8" fill="currentColor"/></svg>';
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openBeside(t.id, isSplit() ? 1 - shown.indexOf(cur) : 1);
+      });
+      el.appendChild(b);
+    }
     const x = document.createElement('button');
     x.type = 'button';
     x.className = 'close';
@@ -2460,9 +2765,8 @@ function renderTabs() {
     x.title = 'Fechar este diagrama (solta a conexão)';
     x.addEventListener('click', (e) => { e.stopPropagation(); closeDiagram(t.id); });
     el.appendChild(x);
-    el.addEventListener('click', () => {
-      if (t.id !== activeDiagram) switchDiagram(t.id);
-    });
+    el.addEventListener('click', () => { if (!dragCtl.justDropped()) showDiagram(t.id); });
+    el.addEventListener('pointerdown', (e) => dragCtl.arm(e, t.id));
     bar.appendChild(el);
   });
   const add = document.createElement('a');
@@ -2472,14 +2776,21 @@ function renderTabs() {
   add.title = 'Abrir outro GLE (mesmo relé ou outro)';
   bar.appendChild(add);
   updateConnButton();
-  // A tela acompanha o periodo de leitura da aba ativa (ver setScreenPace).
-  const ativa = tabFromId(activeDiagram);
-  setScreenPace(ativa ? ativa.interval_ms : null);
+  for (const p of shown) {
+    const t = tabFromId(p.diagram);
+    // A tela acompanha o periodo de leitura do que esta nela (setScreenPace).
+    p.intervalMs = t ? t.interval_ms : null;
+    // A faixa de abas se atualiza sozinha a cada 2 s, entao esta e' a chamada
+    // que descobre uma conexao aberta noutro lugar -- ou uma que caiu.
+    if (vbSourceCtl && t) vbSourceCtl.onConnection(p, t.connected);
+    renderPaneHead(p);
+  }
+  setScreenPace();
 }
 
 function updateConnButton() {
   const btn = document.getElementById('conn-toggle');
-  const t = tabFromId(activeDiagram);
+  const t = tabFromId(cur.diagram);
   if (!btn) return;
   if (!t) { btn.disabled = true; btn.textContent = 'Conectar'; return; }
   btn.setAttribute('data-state', t.status);
@@ -2501,9 +2812,6 @@ function updateConnButton() {
     btn.disabled = false; btn.textContent = 'Conectar';
     btn.title = t.error || ('Conectar em ' + (t.ip || 'sem IP'));
   }
-  // A faixa de abas se atualiza sozinha a cada 2 s, entao esta e' a chamada
-  // que descobre uma conexao aberta noutro lugar -- ou uma que caiu.
-  if (vbSourceCtl) vbSourceCtl.onConnection(t.connected);
   setHeaderTitle(t.relay, t.gle);
 }
 
@@ -2512,10 +2820,18 @@ async function refreshTabs() {
     const r = await fetch('/diagrams', { cache: 'no-store' });
     const d = await r.json();
     TABS = d.diagrams || [];
-    if (!TABS.some(t => t.id === activeDiagram)) {
-      activeDiagram = d.active || (TABS[0] && TABS[0].id) || null;
+    // Um diagrama fechado noutra aba do navegador some daqui tambem, e com ele
+    // o desenho: sobrar na tela sob o nome de outro rele seria pior.
+    for (const p of shown.slice()) {
+      if (TABS.some(t => t.id === p.diagram)) continue;
+      const next = d.active || (TABS[0] && TABS[0].id) || null;
+      if (isSplit()) closePane(p);
+      else if (next) openIn(p, next);
+      else p.diagram = null;
     }
-    renderTabs();
+    // Redesenhar a faixa entre o apertar e o soltar do botao apagaria a aba
+    // debaixo do cursor: o clique se perderia, e o arrasto tambem.
+    if (!dragCtl.busy()) renderTabs();
     unreachCtl.onTabs();
     if (addressCtl) addressCtl.onTabs();
   } catch (e) {
@@ -2526,58 +2842,533 @@ async function refreshTabs() {
 function renderPageStrip() {
   const nav = document.getElementById('pages');
   nav.innerHTML = '';
-  PAGES.forEach(([nome, safe]) => {
+  cur.pages.forEach(([nome, safe]) => {
     const b = document.createElement('button');
     b.type = 'button';
     b.setAttribute('data-page', safe);
     b.textContent = nome;
-    b.addEventListener('click', () => loadPage(safe, nome));
+    b.addEventListener('click', () => loadPage(cur, safe));
     nav.appendChild(b);
+  });
+  markPageButton();
+}
+
+// Com dois paineis a faixa troca de dono no clique, e um GLE com mais paginas
+// quebra em mais linhas: os dois desenhos desciam 26 px entre o apertar e o
+// soltar do botao (o Marcador pintava o bloco de cima), e um painel rolado ate'
+// o fim perdia a rolagem. A altura fica reservada pela mais alta das duas; os
+// pontos de nota e de busca nao entram na conta porque, com dois paineis, o CSS
+// os poe dentro do respiro do botao, sem alarga-lo.
+function reserveStrip() {
+  const nav = document.getElementById('pages');
+  if (!isSplit()) { nav.style.minHeight = ''; return; }
+  const probe = nav.cloneNode(false);
+  probe.style.cssText = 'position: absolute; visibility: hidden; box-sizing: border-box;'
+    + ` width: ${nav.getBoundingClientRect().width}px`;
+  nav.after(probe);
+  let tallest = 0;
+  for (const p of shown) {
+    probe.replaceChildren(...p.pages.map(([name]) => {
+      const b = document.createElement('button');
+      b.textContent = name;
+      return b;
+    }));
+    tallest = Math.max(tallest, probe.getBoundingClientRect().height);
+  }
+  probe.remove();
+  nav.style.minHeight = tallest + 'px';
+}
+
+function markPageButton() {
+  document.querySelectorAll('#pages button').forEach(b => {
+    b.classList.toggle('active', b.getAttribute('data-page') === cur.page);
   });
 }
 
-function applyMeta(meta) {
-  PAGES = meta.pages || [];
-  VAR_INDEX = meta.var_index || {};
-  renderPageStrip();
-  setHeaderTitle(meta.relay, meta.gle);
-  document.title = meta.relay + ' · ' + meta.gle + ' — GLV';
-  lastValues = { digitals: {}, analogs: {}, ts: 0, error: '' };
-  // scan_mode vem de tab(), embutido em meta() -- e' o que decide se o
-  // controle de período existe nesta aba. Cada troca de diagrama zera o
-  // aviso do período anterior: e' de outro diagrama, nao deste.
-  activeScanMode = meta.scan_mode || 'telnet';
-  periodNotice = null;
-  // O periodo real desta aba, nao o que sobrou da aba anterior -- sem isto,
-  // trocar de um diagrama MMS a 500ms pra outro no default de 100ms deixava
-  // o campo mostrando 500 pro segundo, mentindo sobre o que esta em vigor.
-  if (meta.interval_ms != null) pollMs.value = meta.interval_ms;
-  setScreenPace(meta.interval_ms);
-  renderPollStatus(lastValues);
-  // Aba nova, lista nova: o que sobrou na tela e' de outro rele.
-  unreachCtl.reset();
-  if (vbSourceCtl) vbSourceCtl.reset();
-  if (addressCtl) addressCtl.reset();
-  return loadPage(meta.initial, '');
+function pageNameIn(p, safe) {
+  for (const [name, s] of p.pages) if (s === safe) return name;
+  return safe;
 }
 
-async function switchDiagram(id) {
-  activeDiagram = id;
+// O que e' um so' na tela, refeito a partir do painel em foco.
+function syncScreen() {
+  renderPageStrip();
+  setHeaderTitle(cur.relay, cur.gle);
+  document.title = cur.relay + ' · ' + cur.gle + ' — GLV';
+  // O periodo real deste diagrama, nao o que sobrou do anterior -- sem isto,
+  // trocar de um diagrama MMS a 500ms pra outro no default de 100ms deixava
+  // o campo mostrando 500 pro segundo, mentindo sobre o que esta em vigor.
+  if (cur.intervalMs != null) pollMs.value = cur.intervalMs;
+  renderPollStatus(cur);
+  zoomCtl.onFocus();
+  // Aba nova, lista nova: o que sobrou na tela e' de outro rele.
+  unreachCtl.reset();
+  if (vbSourceCtl) vbSourceCtl.onFocus();
+  if (addressCtl) addressCtl.reset();
+}
+
+function applyMeta(p, meta, restoring) {
+  p.pages = meta.pages || [];
+  p.varIndex = meta.var_index || {};
+  p.relay = meta.relay;
+  p.gle = meta.gle;
+  p.page = '';
+  p.values = noValues();
+  // scan_mode vem de tab(), embutido em meta() -- e' o que decide se o
+  // controle de período existe neste diagrama. Cada troca zera o aviso do
+  // período anterior: e' de outro diagrama, nao deste.
+  p.scanMode = meta.scan_mode || 'telnet';
+  p.periodNotice = null;
+  if (meta.interval_ms != null) p.intervalMs = meta.interval_ms;
+  setScreenPace();
+  reserveStrip();
+  if (p === cur) syncScreen();
+  // Vinculado, abre na pagina que o painel ao lado esta mostrando. A direcao e'
+  // so' esta: quem chega se ajusta, quem ja' estava na tela nao se mexe. Num F5
+  // ninguem esta chegando, e cada um volta para a pagina em que estava.
+  const beside = restoring ? null : pageBeside(p);
+  return loadPage(p, beside || meta.initial, {linked: true});
+}
+
+// Poe um diagrama num painel. `cur` ja' tem que ser o painel que fica em foco.
+async function openIn(p, id, restoring) {
+  const my = ++p.openSeq;
+  p.pageSeq++;                          // uma pagina em viagem e' do anterior
+  if (vbSourceCtl) vbSourceCtl.reset(p);
+  p.diagram = id;
+  p.gaveUp = false;
+  shown.forEach(q => setPaneNote(q, ''));
+  layoutPanes();
   renderTabs();
+  if (p === cur) activate(id);
   try {
-    await fetch(withD('/diagrams/activate'), { method: 'POST' });
-    const r = await fetch(withD('/meta'), { cache: 'no-store' });
+    const r = await fetch(withD('/meta', id), { cache: 'no-store' });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const meta = await r.json();
-    await applyMeta(meta);
-    await loadGroupState();
-    await loadHighlights();
-    if (notesCtl) notesCtl.reload(currentPage);
-    pollValues();
+    if (my !== p.openSeq) return;       // pediram outro diagrama neste painel
+    await applyMeta(p, meta, restoring);
+    if (my !== p.openSeq) return;
+    await loadGroupState(p);
+    await loadHighlights(p);
+    if (my !== p.openSeq) return;
+    if (p === cur && notesCtl) notesCtl.reload(id, p.page);
+    pollValues(p);
   } catch (e) {
     console.warn('falha ao trocar de diagrama:', e);
+    if (my !== p.openSeq) return;
+    // O painel ja' se chama pelo nome novo: o desenho do anterior nao pode
+    // continuar embaixo dele, vivo, como se fosse deste.
+    clearPane(p);
+    setPaneNote(p, 'não foi possível abrir o diagrama');
   }
 }
+
+// O servidor lembra qual diagrama esta ativo: e' o que um F5 reabre.
+function activate(id) {
+  fetch(withD('/diagrams/activate', id), { method: 'POST' }).catch(() => {});
+}
+
+// Clique na aba: se ja' esta na tela, so' ganha o foco; senao entra no painel
+// em foco.
+function showDiagram(id) {
+  const at = paneOf(id);
+  if (at) { focusPane(at); return; }
+  lastSeen = cur.diagram;
+  openIn(cur, id);
+}
+
+// =============================================================================
+// LADO A LADO.
+//
+// Arrastar uma aba para o desenho (ou o botao "Abrir ao lado" dela) poe o
+// segundo diagrama na tela; com os dois abertos, soltar substitui o daquele
+// lado ou, se ele ja' esta no outro, troca os dois. Trocar de lado nao mexe em
+// nenhum desenho -- so' na ordem em que os paineis aparecem --, entao o zoom, a
+// rolagem e o stream de cada um seguem como estavam.
+// =============================================================================
+const SPLIT_KEY = 'glv-split';          // sessionStorage: e' desta aba do navegador
+const LINK_KEY = 'glv-split-linked';    // localStorage: e' preferencia da pessoa
+
+function layoutPanes() {
+  const two = isSplit();
+  document.body.classList.toggle('two-panes', two);
+  for (const p of panes) {
+    const at = shown.indexOf(p);
+    p.root.hidden = at < 0;
+    p.root.classList.toggle('focus', p === cur);
+    p.root.style.order = at === 1 ? 2 : 0;       // a divisoria e' a 1
+    p.root.style.flexGrow = !two ? 1 : at === 0 ? splitRatio : 1 - splitRatio;
+  }
+  saveSplit();
+}
+
+// "+ Diagrama" sai desta pagina e volta para ela: sem guardar, abrir um
+// terceiro diagrama desfaria o par que estava na tela.
+function saveSplit() {
+  try {
+    if (!isSplit()) { sessionStorage.removeItem(SPLIT_KEY); return; }
+    sessionStorage.setItem(SPLIT_KEY, JSON.stringify({
+      ids: shown.map(p => p.diagram), focus: shown.indexOf(cur), ratio: splitRatio,
+    }));
+  } catch (e) { /* sem storage */ }
+}
+
+function savedSplit() {
+  try {
+    const d = JSON.parse(sessionStorage.getItem(SPLIT_KEY));
+    const ok = d && Array.isArray(d.ids) && d.ids.length === 2 && d.ids[0] !== d.ids[1]
+      && d.ids.every(tabFromId);
+    return ok ? {
+      ids: d.ids, focus: d.focus === 1 ? 1 : 0,
+      ratio: d.ratio >= 0.2 && d.ratio <= 0.8 ? d.ratio : 0.5,
+    } : null;
+  } catch (e) { return null; }
+}
+
+function focusPane(p) {
+  if (p === cur) return;
+  cur = p;
+  layoutPanes();
+  renderTabs();
+  activate(p.diagram);
+  if (!p.pages.length) return;          // ainda abrindo: `applyMeta` continua
+  syncScreen();
+  if (notesCtl) notesCtl.reload(p.diagram, p.page);
+  varSearch.onFocus();
+  invalidateDrawing(p);
+  applyValues(p, p.values);
+}
+
+// side: 0 = esquerda, 1 = direita.
+function openBeside(id, side) {
+  if (isSplit()) {
+    const here = shown[side], there = shown[1 - side];
+    if (there.diagram === id) {
+      shown = [shown[1], shown[0]];
+      layoutPanes();
+      if (there !== cur) focusPane(there);
+      else { renderTabs(); varSearch.onFocus(); }
+      return;
+    }
+    if (here.diagram === id) { focusPane(here); return; }
+    lastSeen = here.diagram;
+    cur = here;
+    openIn(here, id);
+    return;
+  }
+  // Arrastar o proprio diagrama que esta na tela tambem vale: o par dele e' o
+  // ultimo que a pessoa viu.
+  const stays = cur;
+  const own = id === stays.diagram;
+  const opens = own ? pairFor(id) : id;
+  if (!opens) return;
+  const fresh = panes.find(p => p !== stays);
+  shown = (side === 0) === own ? [stays, fresh] : [fresh, stays];
+  splitRatio = 0.5;
+  zoomCtl.onSplit();
+  if (!own) cur = fresh;
+  openIn(fresh, opens);
+}
+
+function pairFor(id) {
+  const last = tabFromId(lastSeen);
+  if (last && last.id !== id) return last.id;
+  const t = TABS.find(x => x.id !== id);
+  return t ? t.id : null;
+}
+
+function clearPane(p) {
+  stopStream(p);
+  if (vbSourceCtl) vbSourceCtl.reset(p);
+  p.view.replaceChildren();
+  p.model = null;
+  p.pages = [];
+  p.page = '';
+  p.values = noValues();
+  p.hits = 0;
+  setPaneState(p, false, '', '');
+}
+
+// Fecha o PAINEL. O diagrama continua aberto na aba dele, com a conexao.
+function closePane(p) {
+  const stays = otherPane(p);
+  if (!stays) return;
+  lastSeen = p.diagram;
+  p.openSeq++; p.pageSeq++;             // o que ainda vier de viagem e' descartado
+  clearPane(p);
+  p.diagram = null;
+  zoomCtl.keepScale(() => { shown = [stays]; layoutPanes(); reserveStrip(); });
+  setPaneNote(stays, '');
+  if (stays !== cur) { focusPane(stays); return; }
+  renderTabs();
+  varSearch.onFocus();
+}
+
+// --- vincular ---------------------------------------------------------------
+// "Saidas" e "Saídas", "52 - POSIÇÃO" e "52 POSICAO": cada GLE foi digitado por
+// alguem, e dois reles gemeos soletram a mesma pagina de jeitos diferentes.
+function pageKey(name) {
+  const key = String(name).normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase().replace(/[^A-Z0-9]+/g, '');
+  return key || String(name);
+}
+
+// A pagina de `p` com o nome dado, ou null. Se a que ele mostra ja' serve, e'
+// ela: um GLE pode ter duas paginas de mesmo nome.
+function twinPage(p, name) {
+  const want = pageKey(name);
+  if (p.page && pageKey(pageNameIn(p, p.page)) === want) return p.page;
+  const exact = p.pages.find(([n]) => n === name);
+  const alike = exact || p.pages.find(([n]) => pageKey(n) === want);
+  return alike ? alike[1] : null;
+}
+
+function missingNote(name) { return 'não tem a página “' + name + '”'; }
+
+// `p` foi para `safeId`: o painel ao lado vai para a pagina de mesmo nome. Se o
+// GLE dele nao tem uma, ele fica onde esta e diz isso -- ficar parado calado
+// faria dois desenhos sem relacao passarem por um par.
+function followPage(p, safeId) {
+  const q = otherPane(p);
+  if (!q || !linked || !q.pages.length) return;
+  const name = pageNameIn(p, safeId);
+  const twin = twinPage(q, name);
+  setPaneNote(p, '');
+  setPaneNote(q, twin ? '' : missingNote(name));
+  if (twin && twin !== q.page) loadPage(q, twin, {linked: true});
+}
+
+// O mesmo, do lado de quem chega: a pagina em que `p` deve abrir, ou null.
+function pageBeside(p) {
+  const q = otherPane(p);
+  if (!q || !linked || !q.page) return null;
+  const name = pageNameIn(q, q.page);
+  const twin = twinPage(p, name);
+  setPaneNote(p, twin ? '' : missingNote(name));
+  return twin;
+}
+
+// Depois de um F5 as duas paginas voltam como estavam, e o aviso tambem.
+function noteMissing() {
+  if (!linked || !isSplit()) return;
+  for (const p of shown) {
+    const q = otherPane(p);
+    if (!p.pages.length || !q.page) continue;
+    const name = pageNameIn(q, q.page);
+    if (!twinPage(p, name)) setPaneNote(p, missingNote(name));
+  }
+}
+
+(function setupLink() {
+  const btn = document.getElementById('link-toggle');
+  function paint() {
+    btn.classList.toggle('active', linked);
+    btn.setAttribute('aria-pressed', linked ? 'true' : 'false');
+  }
+  try { linked = localStorage.getItem(LINK_KEY) !== '0'; } catch (e) {}
+  paint();
+  btn.addEventListener('click', () => {
+    linked = !linked;
+    try { localStorage.setItem(LINK_KEY, linked ? '1' : '0'); } catch (e) {}
+    paint();
+    shown.forEach(p => setPaneNote(p, ''));
+    if (!linked) return;
+    followPage(cur, cur.page);
+    zoomCtl.refit();
+  });
+})();
+
+// --- o cabecalho de cada painel ----------------------------------------------
+function renderPaneHead(p) {
+  const h = p.head;
+  const t = tabFromId(p.diagram);
+  h.dot.setAttribute('data-status', t ? t.status : '');
+  const who = t ? t.relay + ' · ' + t.gle : '';
+  if (h.who.textContent !== who) h.who.textContent = who;
+  h.who.title = t ? `${who} · ${t.ip || 'sem IP'}` : '';
+  // A lista so' e' refeita quando e' outra: isto roda a cada 2 s, e refazer o
+  // <select> fecharia o que a pessoa tivesse acabado de abrir.
+  if (h.pages !== p.pages) {
+    h.pages = p.pages;
+    h.pick.replaceChildren(...p.pages.map(([name, safe]) => new Option(name, safe)));
+  }
+  if (h.pick.value !== p.page) h.pick.value = p.page;
+  const at = p.pages.findIndex(([, safe]) => safe === p.page);
+  h.prev.disabled = at <= 0;
+  h.next.disabled = at < 0 || at >= p.pages.length - 1;
+}
+
+function setPaneState(p, failed, text, full) {
+  const el = p.head.state;
+  el.classList.toggle('error', failed);
+  if (el.textContent !== text) el.textContent = text;
+  el.title = full;
+}
+
+function setPaneNote(p, text) {
+  p.head.note.textContent = text;
+  p.head.note.title = text;
+}
+
+(function setupPanes() {
+  const viewer = document.getElementById('viewer');
+  const divider = document.getElementById('pane-divider');
+  divider.before(panes[0].root);
+  divider.after(panes[1].root);
+
+  for (const p of panes) {
+    const h = p.head;
+    // Na captura: o foco muda antes de qualquer ferramenta ver o clique, entao
+    // o marcador e o arrasto do desenho ja' agem sobre o painel certo.
+    p.root.addEventListener('mousedown', (e) => {
+      if (!h.close.contains(e.target)) focusPane(p);
+    }, true);
+    const step = (d) => {
+      const at = p.pages.findIndex(([, safe]) => safe === p.page);
+      const to = p.pages[at + d];
+      focusPane(p);
+      if (at >= 0 && to) loadPage(p, to[1]);
+    };
+    h.prev.addEventListener('click', () => step(-1));
+    h.next.addEventListener('click', () => step(1));
+    h.pick.addEventListener('change', () => { focusPane(p); loadPage(p, h.pick.value); });
+    h.close.addEventListener('click', () => closePane(p));
+    h.el.addEventListener('pointerdown', (e) => {
+      if (!e.target.closest('button, select')) dragCtl.arm(e, p.diagram);
+    });
+  }
+
+  function setRatio(r) {
+    zoomCtl.keepScale(() => { splitRatio = Math.min(0.8, Math.max(0.2, r)); layoutPanes(); });
+  }
+  divider.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    divider.setPointerCapture(e.pointerId);
+    divider.classList.add('on');
+  });
+  divider.addEventListener('pointermove', (e) => {
+    if (!divider.classList.contains('on')) return;
+    const r = viewer.getBoundingClientRect();
+    setRatio((e.clientX - r.left) / r.width);
+  });
+  divider.addEventListener('lostpointercapture', () => divider.classList.remove('on'));
+  divider.addEventListener('dblclick', () => setRatio(0.5));
+})();
+
+// --- arrastar uma aba (ou o cabecalho de um painel) ----------------------------
+// Pointer events, e nao o arrasto do HTML5: este ultimo nao existe no toque, nao
+// deixa desenhar o que vai acontecer em cada metade e devolve o gesto so' no fim.
+const dragCtl = (function setupDrag() {
+  const THRESHOLD_PX = 6;               // abaixo disso ainda e' um clique
+  const zones = Array.from(document.querySelectorAll('#pane-drop .drop-zone'));
+  const ghost = document.getElementById('drag-ghost');
+  let held = null;                      // null | {id, x, y, moving, over}
+  let dropped = false;                  // engole o `click` que fecha um arrasto
+
+  function nameOf(id) {
+    const t = tabFromId(id);
+    return t ? t.relay + ' · ' + t.gle : '';
+  }
+
+  // O que soltar em cada metade faz, dito ANTES de soltar.
+  function describe(id, side) {
+    const here = side ? 'direita' : 'esquerda';
+    if (!isSplit()) {
+      const pair = id === cur.diagram ? pairFor(id) : cur.diagram;
+      return ['Abrir à ' + here,
+              nameOf(pair) + ' fica à ' + (side ? 'esquerda' : 'direita')];
+    }
+    if (shown[side].diagram === id) return ['Já está aqui', ''];
+    if (shown[1 - side].diagram === id) {
+      return ['Trocar os lados', 'os dois diagramas invertem de lugar'];
+    }
+    return ['Trocar o diagrama da ' + here,
+            'sai ' + nameOf(shown[side].diagram) + ' (a aba continua aberta)'];
+  }
+
+  function begin() {
+    held.moving = true;
+    zones.forEach((z, side) => {
+      const [what, detail] = describe(held.id, side);
+      z.querySelector('b').textContent = what;
+      z.querySelector('span').textContent = detail;
+      z.style.flexGrow = !isSplit() ? 1 : side ? 1 - splitRatio : splitRatio;
+    });
+    ghost.textContent = nameOf(held.id);
+    document.body.classList.add('tab-drag');
+    const tab = document.querySelector(`#tabs .tab[data-id="${CSS.escape(held.id)}"]`);
+    if (tab) tab.classList.add('dragging');
+  }
+
+  function onMove(e) {
+    // O botao foi solto fora da janela e o aviso nao chegou.
+    if (!(e.buttons & 1)) { end(); return; }
+    if (!held.moving) {
+      if (Math.hypot(e.clientX - held.x, e.clientY - held.y) < THRESHOLD_PX) return;
+      begin();
+    }
+    ghost.style.left = e.clientX + 'px';
+    ghost.style.top = e.clientY + 'px';
+    held.over = zones.findIndex(z => {
+      const r = z.getBoundingClientRect();
+      return e.clientX >= r.left && e.clientX <= r.right
+          && e.clientY >= r.top && e.clientY <= r.bottom;
+    });
+    zones.forEach((z, side) => z.classList.toggle('over', side === held.over));
+  }
+
+  function end() {
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onUp);
+    window.removeEventListener('pointercancel', end);
+    window.removeEventListener('keydown', onKey, true);
+    const was = held;
+    held = null;
+    if (!was || !was.moving) return was;
+    document.body.classList.remove('tab-drag');
+    zones.forEach(z => z.classList.remove('over'));
+    document.querySelectorAll('#tabs .tab.dragging').forEach(t => t.classList.remove('dragging'));
+    return was;
+  }
+
+  // Soltar em cima da propria aba ainda dispara o `click` dela, logo depois do
+  // `pointerup` -- e quem desistiu no Esc nao pediu para abrir a aba.
+  function forgetClick() { setTimeout(() => { dropped = false; }, 0); }
+
+  function onUp() {
+    const was = end();
+    if (was && was.moving) { dropped = true; forgetClick(); }
+    if (was && was.moving && was.over >= 0) openBeside(was.id, was.over);
+  }
+
+  // Na captura, e parando ali: o Esc que desiste do arrasto nao e' o mesmo que
+  // limpa a busca.
+  function onKey(e) {
+    if (e.key !== 'Escape') return;
+    const was = end();
+    if (!was || !was.moving) return;
+    e.stopPropagation();
+    dropped = true;
+    window.addEventListener('pointerup', forgetClick, {once: true});
+  }
+
+  return {
+    arm(e, id) {
+      // Com um diagrama so' nao ha com quem dividir a tela.
+      if (e.button !== 0 || TABS.length < 2 || !id) return;
+      if (e.target.closest('.close, .beside')) return;
+      if (held) end();
+      held = {id, x: e.clientX, y: e.clientY, moving: false, over: -1};
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', end);
+      window.addEventListener('keydown', onKey, true);
+    },
+    busy() { return !!held; },
+    justDropped() { return dropped; },
+  };
+})();
 
 async function closeDiagram(id) {
   const t = tabFromId(id);
@@ -2586,15 +3377,14 @@ async function closeDiagram(id) {
   try {
     const r = await fetch('/diagrams/close?d=' + encodeURIComponent(id),
                           { method: 'POST' });
-    if (id === activeDiagram) SelProgress.hide();
+    if (id === cur.diagram) SelProgress.hide();
     const d = await r.json();
     TABS = d.diagrams || [];
     if (!TABS.length) { window.location.href = './novo'; return; }
-    if (id === activeDiagram) {
-      await switchDiagram(d.active || TABS[TABS.length - 1].id);
-    } else {
-      renderTabs();
-    }
+    const p = paneOf(id);
+    if (p && isSplit()) closePane(p);
+    else if (p) await openIn(p, d.active || TABS[TABS.length - 1].id);
+    else renderTabs();
   } catch (e) {
     alert('Falha ao fechar o diagrama: ' + e);
   }
@@ -2646,17 +3436,16 @@ vbSourceCtl = (function setupVbSource() {
   // Uma resposta por diagrama: `/vb-source` manda o mapa inteiro (256 no
   // maximo) e o servidor le o SCD uma vez so'. Trocar de aba e voltar nao
   // repete nem a viagem nem o parse.
+  //
+  // O resto e' de cada painel (`p.vb`): `data` e' o payload do diagrama dele,
+  // ou null; `touched` e' o que esta camada mexeu no SVG, para desfazer
+  // exatamente isso -- o no da pagina e' cacheado e reaproveitado (ver
+  // `pageSvgCache`), entao deixar rastro ali e' deixa-lo para sempre. O botao
+  // e a legenda sao do painel em foco.
   const cache = {};
-  let data = null;      // payload do diagrama ativo, ou null
-  let on = false;
-  let connected = false;
   let card = null;
-  // O que esta camada mexeu no SVG desta pagina, para desfazer exatamente
-  // isso. O no da pagina e' cacheado e reaproveitado (ver `pageSvgCache`),
-  // entao deixar rastro aqui e' deixa-lo para sempre.
-  let touched = [];
 
-  function svgNode() { return viewer.querySelector('svg'); }
+  function svgNode(p) { return p.view.querySelector('svg'); }
 
   function normalise(name) {
     const m = /^VB0*(\d+)$/i.exec((name || '').trim());
@@ -2690,7 +3479,8 @@ vbSourceCtl = (function setupVbSource() {
       .filter(g => normalise(g.getAttribute('data-bit')));
   }
 
-  function recordOf(g) {
+  function recordOf(p, g) {
+    const data = p.vb.data;
     if (!data || !data.sources) return null;
     return data.sources[normalise(g.getAttribute('data-bit'))] || null;
   }
@@ -2704,14 +3494,16 @@ vbSourceCtl = (function setupVbSource() {
     el.style.setProperty(prop, value, 'important');
   }
 
-  function apply() {
-    const svg = svgNode();
+  function apply(p) {
+    const svg = svgNode(p);
+    const {on, data, connected} = p.vb;
     if (!svg || !on || !data) return;
-    clearSvg();
+    clearSvg(p);
+    const touched = p.vb.touched;
     const layer = document.createElementNS('http://www.w3.org/2000/svg', 'g');
     layer.setAttribute('class', 'vbsrc-layer');
     for (const g of vbGroups(svg)) {
-      const r = recordOf(g);
+      const r = recordOf(p, g);
       if (!r) continue;
       const c = KINDS[r.kind] || KINDS.placeholder;
       g.style.setProperty('cursor', 'help');
@@ -2752,9 +3544,9 @@ vbSourceCtl = (function setupVbSource() {
     svg.appendChild(layer);
   }
 
-  function clearSvg() {
-    const svg = svgNode();
-    for (const el of touched) {
+  function clearSvg(p) {
+    const svg = svgNode(p);
+    for (const el of p.vb.touched) {
       el.style.removeProperty('fill');
       el.style.removeProperty('stroke');
       el.style.removeProperty('stroke-width');
@@ -2769,14 +3561,14 @@ vbSourceCtl = (function setupVbSource() {
       // propriedade ali, o atributo nao esta vazio e nao e' nosso.
       if (!el.getAttribute('style')) el.removeAttribute('style');
     }
-    touched = [];
+    p.vb.touched = [];
     if (svg) svg.querySelectorAll('g.vbsrc-layer').forEach(n => n.remove());
     hideCard();
   }
 
   // -- cartao no hover ------------------------------------------------------
 
-  function ensureCard() {
+  function ensureCard(view) {
     if (!card) {
       card = document.createElement('div');
       card.id = 'vbsrc-card';
@@ -2787,7 +3579,7 @@ vbSourceCtl = (function setupVbSource() {
     // referencia bastava para o `if (card)` passar e devolver um no fora do
     // documento -- o hover parava de mostrar qualquer coisa, em silencio,
     // a partir da primeira troca de pagina.
-    if (card.parentNode !== viewer) viewer.appendChild(card);
+    if (card.parentNode !== view) view.appendChild(card);
     return card;
   }
 
@@ -2830,23 +3622,25 @@ vbSourceCtl = (function setupVbSource() {
   }
 
   viewer.addEventListener('mouseover', (e) => {
-    if (!on) return;
+    const p = paneAt(e.target);
+    if (!p || !p.vb.on) return;
     const g = groupUnder(e.target);
     if (!g) return;
-    const r = recordOf(g);
+    const r = recordOf(p, g);
     if (!r) return;
-    const c = ensureCard();
+    const view = p.view;
+    const c = ensureCard(view);
     c.className = r.kind === 'quality' ? 'quality' : '';
     c.innerHTML = cardHtml(g.getAttribute('data-bit'), r);
     c.hidden = false;
-    const vb = viewer.getBoundingClientRect();
+    const vb = view.getBoundingClientRect();
     const gb = g.getBoundingClientRect();
     // Dentro do visualizador, sempre: o cartao mede ate 320 px e o bloco
     // pode estar encostado na borda direita da folha.
-    const left = Math.min(gb.right - vb.left + 12 + viewer.scrollLeft,
-                          viewer.scrollLeft + vb.width - 332);
-    c.style.left = Math.max(viewer.scrollLeft + 8, left) + 'px';
-    c.style.top = (gb.top - vb.top + viewer.scrollTop - 6) + 'px';
+    const left = Math.min(gb.right - vb.left + 12 + view.scrollLeft,
+                          view.scrollLeft + vb.width - 332);
+    c.style.left = Math.max(view.scrollLeft + 8, left) + 'px';
+    c.style.top = (gb.top - vb.top + view.scrollTop - 6) + 'px';
   });
 
   viewer.addEventListener('mouseout', (e) => {
@@ -2859,6 +3653,7 @@ vbSourceCtl = (function setupVbSource() {
 
   function renderLegend() {
     if (!section || !legend) return;
+    const {on, data, connected} = cur.vb;
     if (!on || !data) { section.hidden = true; return; }
     section.hidden = false;
     let h = '';
@@ -2894,26 +3689,26 @@ vbSourceCtl = (function setupVbSource() {
 
   // -- ligar / desligar -----------------------------------------------------
 
-  async function load() {
-    if (cache[activeDiagram] !== undefined) return cache[activeDiagram];
+  async function load(id) {
+    if (cache[id] !== undefined) return cache[id];
     try {
-      const r = await fetch(withD('/vb-source'), { cache: 'no-store' });
+      const r = await fetch(withD('/vb-source', id), { cache: 'no-store' });
       if (!r.ok) throw new Error('HTTP ' + r.status);
-      cache[activeDiagram] = await r.json();
+      cache[id] = await r.json();
     } catch (e) {
-      cache[activeDiagram] = {sources: {}, census: {},
-                              error: 'falha ao ler a fonte dos VB: ' + e};
+      cache[id] = {sources: {}, census: {},
+                   error: 'falha ao ler a fonte dos VB: ' + e};
     }
-    return cache[activeDiagram];
+    return cache[id];
   }
 
-  function setPressed(v) {
-    btn.setAttribute('aria-pressed', v ? 'true' : 'false');
-    btn.classList.toggle('active', v);
+  function paintButton() {
+    btn.setAttribute('aria-pressed', cur.vb.on ? 'true' : 'false');
+    btn.classList.toggle('active', cur.vb.on);
   }
 
-  async function turnOn() {
-    const want = activeDiagram;
+  async function turnOn(p) {
+    const want = p.diagram;
     // A primeira ligada de cada diagrama paga o parse do SCD -- medido em
     // 1536 ms no `substation_demo.scd` de 22 MB, que e' o tamanho real de
     // uma subestacao. Um segundo e meio de botao mudo depois do clique e' o
@@ -2924,47 +3719,50 @@ vbSourceCtl = (function setupVbSource() {
     btn.disabled = true;
     let payload;
     try {
-      payload = await load();
+      payload = await load(want);
     } finally {
       btn.disabled = false;
       if (label) label.textContent = was;
     }
-    // O visitante pode ter trocado de aba durante a viagem, e ai' esta
-    // resposta e' de outro rele. Ter conectado no meio nao invalida nada:
-    // `apply()` le `connected` na hora de desenhar.
-    if (want !== activeDiagram) return;
-    data = payload;
-    on = true;
-    setPressed(true);
-    apply();
+    // O visitante pode ter trocado o diagrama deste painel durante a viagem, e
+    // ai' esta resposta e' de outro rele. Ter conectado no meio nao invalida
+    // nada: `apply()` le `connected` na hora de desenhar.
+    if (want !== p.diagram) return;
+    p.vb.data = payload;
+    p.vb.on = true;
+    apply(p);
+    paintButton();
     renderLegend();
   }
 
-  function turnOff() {
-    on = false;
-    setPressed(false);
-    clearSvg();
+  function turnOff(p) {
+    p.vb.on = false;
+    clearSvg(p);
+    paintButton();
     renderLegend();
   }
 
-  btn.addEventListener('click', () => { on ? turnOff() : turnOn(); });
+  btn.addEventListener('click', () => { cur.vb.on ? turnOff(cur) : turnOn(cur); });
 
   return {
     // Pagina nova no mesmo diagrama: o SVG e' outro no e nao tem a camada.
-    onPageChange() { if (on) apply(); },
-    // Aba nova: outro rele, outro SCD, e a camada volta desligada. Sem isto
-    // o mapa de um diagrama pintaria os VB de outro, que tem os mesmos nomes.
-    reset() { data = null; if (on) turnOff(); },
+    onPageChange(p) { if (p.vb.on) apply(p); },
+    // Diagrama novo no painel: outro rele, outro SCD, e a camada volta
+    // desligada. Sem isto o mapa de um diagrama pintaria os VB de outro, que
+    // tem os mesmos nomes.
+    reset(p) { p.vb.data = null; if (p.vb.on) turnOff(p); },
+    // O foco mudou de painel: o botao e a legenda passam a falar do outro.
+    onFocus() { paintButton(); renderLegend(); },
     // Conectar nao desliga a camada, muda o que ela desenha. Repintar aqui
     // e' o que troca a tinta pela assinatura sozinha no instante em que o
     // rele entra, e o contrario quando ele sai. Chamada a cada volta da
     // faixa de abas (2 s), entao so' a MUDANCA de estado faz trabalho.
-    onConnection(isConnected) {
-      const was = connected;
-      connected = !!isConnected;
-      if (was === connected || !on) return;
-      apply();
-      renderLegend();
+    onConnection(p, isConnected) {
+      const was = p.vb.connected;
+      p.vb.connected = !!isConnected;
+      if (was === p.vb.connected || !p.vb.on) return;
+      apply(p);
+      if (p === cur) renderLegend();
     },
   };
 })();
@@ -2973,18 +3771,21 @@ vbSourceCtl = (function setupVbSource() {
   const btn = document.getElementById('conn-toggle');
   if (!btn) return;
   btn.addEventListener('click', async () => {
-    const t = tabFromId(activeDiagram);
+    // O diagrama de QUANDO o botao foi apertado: o foco pode mudar de painel
+    // enquanto o servidor responde.
+    const p = cur;
+    const t = tabFromId(p.diagram);
     if (!t) return;
     btn.disabled = true;
     try {
       if (t.connected || t.status === 'connecting') {
-        await fetch(withD('/disconnect'), { method: 'POST' });
+        await fetch(withD('/disconnect', t.id), { method: 'POST' });
         // Quem cancelou foi o usuario: a barra sai na hora, sem esperar o
         // job sumir do registro.
         SelProgress.hide();
         await refreshTabs();
         // Volta tudo a indeterminado na proxima volta do poll.
-        pollValues();
+        pollValues(p);
         return;
       }
       // Conectar nao bloqueia a resposta: o servidor responde 202 com o id do
@@ -2992,7 +3793,7 @@ vbSourceCtl = (function setupVbSource() {
       // cache leva minutos). Por isso e' fetch + track, e nao
       // SelProgress.post -- este daria a barra por encerrada no 202.
       SelProgress.begin('Conectando ao relé...');
-      const r = await fetch(withD('/connect'), { method: 'POST' });
+      const r = await fetch(withD('/connect', t.id), { method: 'POST' });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) {
         const msg = d.error || ('falha ao conectar (HTTP ' + r.status + ')');
@@ -3018,5 +3819,23 @@ vbSourceCtl = (function setupVbSource() {
 setInterval(refreshTabs, 2000);
 valuesTick();
 
-renderTabs();
-if (activeDiagram) switchDiagram(activeDiagram);
+(async function start() {
+  const id = BOOT.active || (TABS[0] && TABS[0].id) || null;
+  if (!id) { layoutPanes(); renderTabs(); return; }
+  const saved = savedSplit();
+  if (saved) {
+    // O ativo do servidor e' quem fica em foco: depois de um F5 ele e' um dos
+    // dois que estavam na tela; depois de "+ Diagrama" e' o recem-aberto, que
+    // entra no painel que estava em foco.
+    const at = saved.ids.indexOf(id);
+    const side = at >= 0 ? at : saved.focus;
+    shown = side === 0 ? [panes[0], panes[1]] : [panes[1], panes[0]];
+    splitRatio = saved.ratio;
+    cur.diagram = id;
+    await openIn(otherPane(cur), saved.ids[1 - side], true);
+    await openIn(cur, id, at >= 0);
+    if (at >= 0) noteMissing();
+    return;
+  }
+  await openIn(cur, id);
+})();
