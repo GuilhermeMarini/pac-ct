@@ -33,6 +33,15 @@ let defaultMode = 'telnet';
 // projeto que as outras ferramentas.
 let scdSha = null;
 
+// Os IEDs desse SCD (`{name, ip, type}`), e uma entrada por RELE na tela com o
+// `<select>` que os oferece. O RDB e o SCD vem de ferramentas diferentes e
+// escrevem o mesmo rele de jeitos diferentes, entao o servidor casa por IP e
+// depois por nome (`POST /match-ieds`, a mesma regra que a fonte dos VB usa) e
+// a linha ja' nasce escolhida. `manual` marca a que o usuario escolheu 'a mao:
+// essa, editar o IP nao mexe mais.
+let scdIeds = [];
+let relayRows = [];
+
 
 // Um item por linha de GLE na tela. A selecao mora nos proprios checkboxes --
 // uma copia paralela seria uma segunda verdade pra manter em dia.
@@ -86,6 +95,106 @@ function setStatus(msg, kind) {
   statusEl.className = kind || '';
 }
 
+// Mostra o campo so' quando ha' IED para escolher: sem SCD ele seria um
+// controle morto em cada linha.
+function fillIedSelect(row) {
+  const sel = row.iedSel;
+  sel.innerHTML = '';
+  const none = document.createElement('option');
+  none.value = '';
+  none.textContent = '\u2014 escolha o IED \u2014';
+  sel.appendChild(none);
+  for (const ied of scdIeds) {
+    const o = document.createElement('option');
+    o.value = ied.name;
+    o.textContent = [ied.name, ied.ip, ied.type].filter(Boolean).join(' \u00b7 ');
+    sel.appendChild(o);
+  }
+  const show = scdIeds.length > 0;
+  row.iedLabel.style.display = show ? '' : 'none';
+  sel.style.display = show ? '' : 'none';
+  setIed(row, '', '');
+}
+
+function setIed(row, ied, by) {
+  row.manual = false;
+  row.iedSel.value = ied;
+  paintIed(row, ied ? 'Casado com o SCD pelo ' + by + '; troque se n\u00e3o for este'
+                    : 'Nenhum IED do SCD tem o IP nem o nome deste rel\u00e9; '
+                      + 'escolha na lista');
+}
+
+function paintIed(row, title) {
+  row.iedSel.classList.toggle('unmatched', !row.iedSel.value);
+  row.iedSel.title = title;
+}
+
+function askIeds(rows) {
+  return {scd_sha: scdSha,
+          relays: rows.map(r => ({relay: r.relay, ip: r.ipInput.value.trim()}))};
+}
+
+// Le os IEDs do SCD escolhido e casa TODAS as linhas. Trocar de SCD recomeca
+// do zero, inclusive o que foi escolhido 'a mao: o nome era do outro arquivo.
+async function loadIeds() {
+  const sha = scdSha;
+  const rows = relayRows;
+  scdIeds = [];
+  rows.forEach(fillIedSelect);
+  if (!sha) return;
+  const asked = askIeds(rows);
+  const r = await SelProgress.post('/match-ieds', asked,
+                                   {label: 'Lendo os IEDs do SCD'});
+  // Outro SCD ou outro RDB foi escolhido enquanto este era lido.
+  if (sha !== scdSha || rows !== relayRows) return;
+  if (!r.ok) {
+    setStatus('Erro: ' + ((r.data && r.data.error) || r.status), 'err');
+    return;
+  }
+  scdIeds = r.data.ieds;
+  let matched = 0;
+  rows.forEach((row, i) => {
+    fillIedSelect(row);
+    const m = r.data.matches[row.relay];
+    if (m) { setIed(row, m.ied, m.by); matched++; }
+    // O IP foi editado enquanto o SCD era lido: esta resposta e' do antigo.
+    if (row.ipInput.value.trim() !== asked.relays[i].ip) rematchIed(row);
+  });
+  if (!rows.length) return;
+  const left = rows.length - matched;
+  setStatus(matched + ' de ' + rows.length + ' rel\u00e9(s) casados com o SCD.'
+            + (left ? ' Escolha o IED dos outros ' + left + ' na linha de cada um.'
+                    : ''), 'ok');
+}
+
+// O IP de uma linha mudou. A escolha automatica sai NA HORA, antes de o
+// servidor responder: com ela parada ali, editar o IP e clicar em Abrir em
+// seguida abriria o diagrama com o IED do endereco antigo. Em branco, quem
+// casa e' o servidor, com o IP novo.
+async function rematchIed(row) {
+  if (row.manual || !scdIeds.length) return;
+  setIed(row, '', '');
+  const ip = row.ipInput.value.trim();
+  if (ip && !isValidIp(ip)) return;
+  const sha = scdSha;
+  let data;
+  try {
+    const resp = await fetch('/match-ieds', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(askIeds([row])),
+    });
+    if (!resp.ok) return;
+    data = await resp.json();
+  } catch (e) {
+    return;   // em branco e' um estado valido; a rede volta a falar no Abrir
+  }
+  // Uma resposta atrasada nao pode desfazer o que veio depois dela.
+  if (row.manual || sha !== scdSha || ip !== row.ipInput.value.trim()) return;
+  const m = data.matches[row.relay];
+  if (m) setIed(row, m.ied, m.by);
+}
+
 function adoptDefaults(data) {
   if (data && data.scan_mode) defaultMode = data.scan_mode;
 }
@@ -94,6 +203,7 @@ function renderRdbInfo(data) {
   // Antes de montar as linhas: cada <select> nasce lendo `defaultMode`.
   adoptDefaults(data);
   picks = [];
+  relayRows = [];
   infoEl.style.display = 'flex';
   document.getElementById('static-toggle').style.display = 'flex';
   document.getElementById('info-name').textContent = data.rdb_name || '';
@@ -153,8 +263,32 @@ function renderRdbInfo(data) {
     ipInput.addEventListener('input', () => {
       ipInput.classList.toggle('invalid',
         ipInput.value.trim() !== '' && !isValidIp(ipInput.value));
+      rematchIed(relayRow);
     });
     head.appendChild(ipInput);
+
+    // O IED e' do RELE, como o IP e o modo: os varios GLE dele sao o mesmo
+    // equipamento no SCD.
+    const iedLabel = document.createElement('span');
+    iedLabel.className = 'ip-label';
+    iedLabel.textContent = 'IED:';
+    head.appendChild(iedLabel);
+
+    const iedSel = document.createElement('select');
+    iedSel.className = 'ied-sel';
+    iedSel.setAttribute('aria-label', 'IED do SCD para ' + r.name);
+    head.appendChild(iedSel);
+
+    const relayRow = {relay: r.name, ipInput, iedLabel, iedSel, manual: false};
+    iedSel.addEventListener('change', () => {
+      // Voltar para o vazio devolve a linha ao casamento automatico.
+      relayRow.manual = iedSel.value !== '';
+      paintIed(relayRow, relayRow.manual
+        ? 'Escolhido \u00e0 m\u00e3o; editar o IP n\u00e3o troca mais este campo'
+        : 'Sem IED escolhido: o casamento \u00e9 feito ao abrir');
+    });
+    fillIedSelect(relayRow);
+    relayRows.push(relayRow);
 
     // O modo e' do RELE, e nao do GLE: os varios GLE de um rele sao paginas
     // do mesmo diagrama fisico e conversam pelo mesmo transporte.
@@ -198,13 +332,13 @@ function renderRdbInfo(data) {
       const btn = document.createElement('button');
       btn.className = 'primary';
       btn.textContent = 'Abrir';
-      btn.onclick = () => selectGle(r.name, g.name, btn, ipInput, modeSel);
+      btn.onclick = () => selectGle(r.name, g.name, btn, ipInput, modeSel, iedSel);
 
       row.appendChild(pick);
       row.appendChild(btn);
       card.appendChild(row);
 
-      picks.push({relay: r.name, gle: g.name, cb, row, ipInput, modeSel});
+      picks.push({relay: r.name, gle: g.name, cb, row, ipInput, modeSel, iedSel});
       cb.addEventListener('change', () => {
         row.classList.toggle('checked', cb.checked);
         renderBatchBar();
@@ -217,6 +351,8 @@ function renderRdbInfo(data) {
   } else {
     renderBatchBar();
   }
+  // O SCD pode ter sido escolhido antes do RDB.
+  if (scdSha) loadIeds();
 }
 
 function isValidIp(s) {
@@ -242,7 +378,7 @@ async function selectRdb(f) {
   renderRdbInfo(r.data);
 }
 
-async function selectGle(relay, gle, btn, ipInput, modeSel) {
+async function selectGle(relay, gle, btn, ipInput, modeSel, iedSel) {
   const ip = (ipInput && ipInput.value || '').trim();
   // O IP e' obrigatorio mesmo com o diagrama abrindo desconectado: sem ele o
   // botao Conectar nasceria morto, e e' melhor dizer agora.
@@ -265,7 +401,7 @@ async function selectGle(relay, gle, btn, ipInput, modeSel) {
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({relay, gle, ip,
                             scan_mode: modeSel ? modeSel.value : defaultMode,
-                            scd_sha: scdSha}),
+                            scd_sha: scdSha, ied: iedSel.value}),
     });
     const data = await resp.json();
     if (!resp.ok) {
@@ -306,7 +442,7 @@ async function openBatch() {
                                ip: p.ipInput.value.trim(),
                                scan_mode: p.modeSel ? p.modeSel.value
                                                     : defaultMode,
-                               scd_sha: scd}));
+                               scd_sha: scd, ied: p.iedSel.value}));
   barBtn.disabled = true;
   setStatus('Renderizando ' + items.length + ' GLE...', '');
   const r = await SelProgress.post('/diagrams/batch', {items: items},
@@ -338,11 +474,11 @@ const rdbPicker = SelLibrary.picker('pick-rdb', {
   onPick: (f) => selectRdb(f),
 });
 
-// Sem rota: o sha viaja no POST que abre o diagrama, e e' la' que o servidor
-// resolve o arquivo. Nao ha' nada para carregar aqui e agora.
+// O sha viaja no POST que abre o diagrama, e e' la' que o servidor resolve o
+// arquivo. O que se carrega aqui sao os IEDs dele, para a linha de cada rele.
 const scdPicker = SelLibrary.picker('pick-scd', {
   kind: 'scd', label: 'SCD do projeto (opcional)',
-  onPick: (f) => { scdSha = f.sha256; },
+  onPick: (f) => { scdSha = f.sha256; loadIeds(); },
 });
 
 document.getElementById('reload-btn').addEventListener('click', () => {
@@ -350,6 +486,7 @@ document.getElementById('reload-btn').addEventListener('click', () => {
   document.getElementById('static-toggle').style.display = 'none';
   relaysEl.innerHTML = '';
   picks = [];
+  relayRows = [];
   renderBatchBar();
   setStatus('', '');
   // O acervo pode ter mudado noutra aba enquanto este RDB estava escolhido.

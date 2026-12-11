@@ -20,7 +20,7 @@ test can read:
 | | |
 |---|---|
 | `docs/HTTP-CONTRACT.md` | this file — the reasoning, the parameters, the oddities |
-| `tests/declared_routes.py` | the same 90 routes as data |
+| `tests/declared_routes.py` | the same 91 routes as data |
 | `tests/test_http_contract.py` | asserts the tree and the declaration agree **in both directions** |
 
 A route added to a handler and not declared fails the suite. A route deleted
@@ -41,7 +41,7 @@ and no more, and a declaration nobody verifies is worse than no declaration.
 ## The shape of the API
 
 - **Two verbs.** `GET` and `POST`. There is no `do_PUT` or `do_DELETE` anywhere
-  in the tree, and 85 routes are spelled with the two. `POST /remove` deletes a
+  in the tree, and 86 routes are spelled with the two. `POST /remove` deletes a
   file; `POST /diagrams/close` closes a tab.
 - **JSON in, JSON out**, with the exceptions named below: the screens are HTML,
   the downloads are bytes, one route is Server-Sent Events, and every
@@ -209,7 +209,7 @@ Mounted at `/files` — 4 routes.
 
 ### `glv` — Visualizador de Lógica
 
-Mounted at `/glv` — 28 routes.
+Mounted at `/glv` — 29 routes.
 
 | Method | Path | What it does |
 |---|---|---|
@@ -238,6 +238,7 @@ Mounted at `/glv` — 28 routes.
 | POST | `/disconnect` | ?d= -- drop the relay connection. |
 | POST | `/group-state` | ?d= -- write the note groups. |
 | POST | `/highlights` | ?d= -- write the highlights. |
+| POST | `/match-ieds` | {scd_sha, relays: [{relay, ip}]} -- the SCD's IEDs, and which one each relay is. Writes nothing. |
 | POST | `/note` | ?d= -- write a note. Refuses a body over NOTE_MAX_BYTES. |
 | POST | `/period` | ?d= {interval_ms} -- polling cadence. |
 | POST | `/select-rdb` | {sha256} -- point the tool at an RDB already in the project. |
@@ -262,6 +263,26 @@ extends that by five seconds). `POST` answers `400` for a body without `bit`,
 and `409` when `ref` is not one of the bit's served addresses or there is no
 live map to change: the same request would succeed against the state the
 screen believes it is showing.
+
+**`/match-ieds` answers the list and the match together:**
+
+```json
+{"ieds": [{"name": "QPC4_TR01_UPC1", "ip": "192.0.2.30", "type": "SEL_487E"}],
+ "matches": {"QPC4_TR1_UPC1": {"ied": "QPC4_TR01_UPC1", "by": "IP"}}}
+```
+
+`matches` is keyed by the `relay` names that were sent, and one that matched
+nothing is absent from it. `by` is `"IP"` or `"nome"`, in that order of
+preference, and is shown to the user as-is. `ip` and `type` are `""` when the SCD
+states none. `400` when `relays` is not a list of objects with a `relay`, `404`
+when the SCD is not in this project, `422` when it cannot be read.
+
+**`POST /diagrams` and each item of `/diagrams/batch`** take `relay`, `gle`,
+`ip`, and optionally `scan_mode`, `scd_sha` and `ied`. `ied` is one of the names
+above, and it is final for both uses of the SCD: the VB sources and the MMS map.
+Absent or `""`, the relay is matched when the SCD is read. An `ied` that is not
+in that SCD is a `400`, and in a batch it refuses the whole batch; with no
+`scd_sha`, or one that left the project, it is ignored.
 
 ### `vb_updater` — VB Updater
 
@@ -453,9 +474,9 @@ the library.
 
 ## What is tested, and what is not
 
-**Every one of the 85 tool routes is now executed by the suite**, measured by
+**Every one of the 86 tool routes is now executed by the suite**, measured by
 tracing the handler files during a full run rather than by grepping the tests
-for paths — 82 of 82 branch bodies (three branches serve two routes each). The
+for paths — 83 of 83 branch bodies (three branches serve two routes each). The
 five infrastructure routes have 31 tests of their own.
 
 Two harnesses, and the difference between them is itself part of the contract:

@@ -160,6 +160,24 @@ def test_no_match_says_so_instead_of_guessing(tmp_path):
     assert "2 IEDs" in m.error
 
 
+def test_an_ied_chosen_on_the_screen_beats_every_heuristic(tmp_path):
+    """Name and address both point at the subscriber; the visitor picked the
+    publisher. Fails if the choice is treated as one more hint."""
+    m = vb_source.read(_scd(tmp_path), relay_name=_SUBSCRIBER, ip="192.0.2.10",
+                       ied=_PUBLISHER)
+    assert m.ied == _PUBLISHER
+    assert m.matched_by == "seleção"
+
+
+def test_a_chosen_ied_missing_from_the_scd_is_not_replaced(tmp_path):
+    """Falling back to the heuristics would draw another relay's map under the
+    name the visitor picked."""
+    m = vb_source.read(_scd(tmp_path), relay_name=_SUBSCRIBER, ip="192.0.2.10",
+                       ied="NAO_EXISTE")
+    assert m.sources == {}
+    assert "NAO_EXISTE" in m.error
+
+
 def test_an_unreadable_scd_reports_instead_of_raising(tmp_path):
     """The SCD is a file a user uploaded. A diagram whose VB source cannot be
     read is still a diagram."""

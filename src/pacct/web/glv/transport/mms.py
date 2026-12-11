@@ -165,10 +165,13 @@ class MmsTransport:
     mode = MODE_MMS
 
     def __init__(self, ip, port, *, relay_model=None, logger=None,
-                 scd_path=None, ied_name=None):
+                 scd_path=None, ied_name=None, ied_chosen=False):
         self.ip, self.port = ip, port
         self.relay_model, self.logger = relay_model, logger or _logger
         self.scd_path, self.ied_name = scd_path, ied_name
+        # True when `ied_name` was selected on the selection screen rather than
+        # borrowed from the RDB: a decision, where the RDB's name is a hint.
+        self.ied_chosen = ied_chosen
         self.key = f"{ip}:{port}"
         self.fid = self.devid = ""
         self._client = None
@@ -384,6 +387,12 @@ class MmsTransport:
         """
         if not by_ied:
             return {}
+        # Selected on the selection screen: nothing below gets a say. The
+        # heuristics exist for a name nobody vouched for, and letting them
+        # overrule the visitor would read another relay's addresses under the
+        # name that was picked.
+        if self.ied_chosen:
+            return by_ied.get(self.ied_name) or {}
         # The name comes from the RDB (`GlvDiagram.relay_name`) and the SCD
         # is from another tool: the two are not obliged to spell the relay the
         # same way. So it is a HINT, not a verdict -- returning `{}` on a name

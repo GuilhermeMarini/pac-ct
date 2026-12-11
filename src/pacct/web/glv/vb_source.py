@@ -42,6 +42,8 @@ from pathlib import Path
 from py61850.scl import ExtRef, Ied, SclDocument
 from sellib.scl.read import sel_address_candidates, sel_goose_rx_status
 
+from pacct.web.glv import scd_ieds
+
 _logger = logging.getLogger(__name__)
 
 # What each VB is. Sent to the browser as-is and used there as a CSS class, so
@@ -118,9 +120,14 @@ class VbSourceMap:
                 "sources": {k: v.to_dict() for k, v in self.sources.items()}}
 
 
-def read(scd_path, *, relay_name: str, ip: str) -> VbSourceMap:
+def read(scd_path, *, relay_name: str, ip: str, ied: str = "") -> VbSourceMap:
     """The VB map of one relay, or a `VbSourceMap` carrying the reason there
     is none.
+
+    `ied` is the IED selected on the selection screen, and it is final: the
+    visitor said which relay this is, so a name that is not in the SCD is
+    reported instead of being replaced by a guess. Without one, the relay is
+    matched by address and then by name.
 
     Never raises: the SCD is a file somebody uploaded, and a diagram whose VB
     source cannot be read is still a perfectly good diagram. Parses on every
@@ -136,47 +143,38 @@ def read(scd_path, *, relay_name: str, ip: str) -> VbSourceMap:
         return VbSourceMap(error=f"SCD ilegível ou ausente: {path.name}")
 
     names = doc.ied_names
-    ied_name, matched_by = _match_ied(doc, relay_name=relay_name, ip=ip)
+    if ied:
+        if ied not in names:
+            return VbSourceMap(error=f"o IED {ied!r} não está no SCD")
+        ied_name, matched_by = ied, "seleção"
+    else:
+        ied_name, matched_by = _match_ied(doc, relay_name=relay_name, ip=ip)
     if not ied_name:
         return VbSourceMap(error=(
             f"o SCD tem {len(names)} IEDs e nenhum casa com "
             f"{relay_name!r} nem com o IP {ip or 'não informado'}"))
 
-    ied = doc.ied(ied_name)
-    if ied is None:                              # pragma: no cover - defensive
+    found = doc.ied(ied_name)
+    if found is None:                            # pragma: no cover - defensive
         return VbSourceMap(error=f"IED {ied_name!r} sumiu do SCD entre duas leituras")
 
     return VbSourceMap(ied=ied_name, matched_by=matched_by,
-                       sources=_sources(doc, ied, ied_name))
+                       sources=_sources(doc, found, ied_name))
 
 
 def _match_ied(doc: SclDocument, *, relay_name: str, ip: str) -> tuple[str, str]:
-    """Which IED of the SCD this diagram's relay is, and by what.
+    """Which IED of the SCD this diagram's relay is, and by what, for a diagram
+    opened with none selected.
 
-    IP first. Offline there is no DEVID -- the key the live MMS path matches
-    on, read off the relay itself -- and the IP is the one identifier the
-    visitor typed in on the selection screen and that the SCD states outright.
-    The RDB relay name is only a hint: an RDB and an SCD are written by
-    different tools and routinely spell the same bay differently.
-
-    Nothing matching returns `("", "")`. Picking an IED anyway would draw the
-    NEIGHBOURING relay's GOOSE map onto this diagram, and nothing about that
-    would look wrong.
-
-    First wins on a duplicate address, which is what the index this replaced
-    did: an SCD naming one IP twice is a configuration error to report
-    elsewhere, not one to resolve by picking the later device here.
+    The rule is `scd_ieds.match`, the one the selection screen pre-selects
+    with, plus a case that only makes sense for ONE relay: an SCD holding a
+    single IED (an ICD, an export of one bay) has nothing to confuse it with.
     """
+    name, how = scd_ieds.match(scd_ieds.ieds_of(doc), relay_name=relay_name,
+                               ip=ip)
+    if name:
+        return name, how
     names = doc.ied_names
-    if ip:
-        for candidate, address in doc.communication.ip_by_ied().items():
-            if address == ip and candidate in names:
-                return candidate, "IP"
-    if relay_name:
-        wanted = relay_name.upper()
-        for candidate in names:
-            if candidate.upper() == wanted:
-                return candidate, "nome"
     if len(names) == 1:
         return names[0], "único IED"
     return "", ""
