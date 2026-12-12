@@ -199,7 +199,16 @@ def fake_rdb(tmp_path: Path, relays: dict[str, dict[str, bytes]],
         # `RelayEntry.model` is the RELAYTYPE string, and it is what
         # `family_from_relaytype` reads -- the Comparador de Ajustes refuses a
         # relay whose family it cannot infer, so a test about the comparator
-        # has to supply it.
+        # has to supply it. It goes on disk as well, where a real extraction
+        # keeps it (`Misc/Cfg.txt`), because the comparator reads the model
+        # off the extraction rather than off `RdbInfo.relays`: that list
+        # drops every relay without a `.gle`, the SEL-2440 and SEL-2414
+        # among them.
+        model = (models or {}).get(relay_name)
+        if model is not None:
+            (relay_dir / "Misc").mkdir(exist_ok=True)
+            (relay_dir / "Misc" / "Cfg.txt").write_text(
+                f"[INFO]\r\nRELAYTYPE={model}\r\n", encoding="latin-1")
         entries.append(RelayEntry(name=relay_name, gles=gles,
                                   model=(models or {}).get(relay_name),
                                   ip=(ips or {}).get(relay_name)))

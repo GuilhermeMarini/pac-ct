@@ -43,7 +43,13 @@ cfbwrite>=1.0
 # Dbpos `DPCGGIO.DPCSO*` over the BOOLEAN `RBGGIO.SPCSO*` it ranked equal by
 # name -- the RB01 painted 1 on a relay where it was 0. With 3.1.x installed
 # the GLV fails at import.
-SELlib>=3.2.0
+#
+# 3.3.0 is the floor because it gave the SEL-2414 and the SEL-2440 a settings
+# family each, which is what lets the Comparador de Ajustes compare them. With
+# 3.2.x nothing fails -- the two models simply come back with no family, listed
+# and greyed out -- so it is this floor, and not an import error, that makes an
+# update bring the comparison with it.
+SELlib>=3.3.0
 openpyxl>=3.1
 # py61850. Two things now, where it used to be one. It is still the GLV's MMS
 # transport (`MmsClient`, `decode_data_definition`, `py61850.mms.pdu`), and

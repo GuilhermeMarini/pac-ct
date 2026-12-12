@@ -111,9 +111,12 @@ def build_settings_compare_handler(logger: logging.Logger, sessions) -> type:
                                if e.rdb is not None]
                     for e in entries:
                         st.rdbs[_short_sha(e.require_rdb().sha256)] = e.require_rdb()
-                    rdbs = [state.rdb_summary(_short_sha(e.require_rdb().sha256),
-                                              e.require_rdb(), e.kind)
-                            for e in entries]
+                # Outside the lock: a summary walks the extraction's
+                # `Relays/` and reads two small files per relay (6.6 ms for 46
+                # relays), and nothing in it touches session state.
+                rdbs = [state.rdb_summary(_short_sha(e.require_rdb().sha256),
+                                          e.require_rdb(), e.kind)
+                        for e in entries]
                 rdbs.reverse()
                 self._send_json(200, {"rdbs": rdbs})
                 return
