@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from sellib.rdb import RdbInfo
+from sellib.rdb import RdbInfo, relay_meta
 from sellib.selogic.catalog import (
     Family,
     family_from_relaytype,
@@ -39,6 +39,39 @@ class SettingsCompareState:
 # Discovery helpers
 # -----------------------------------------------------------------------------
 
+@dataclass(frozen=True)
+class _SettingsRelay:
+    name: str
+    model: str | None
+    ip: str | None
+
+
+def _relays_of(info: RdbInfo) -> list[_SettingsRelay]:
+    """Every relay of the extraction, with or without a `.gle`.
+
+    Walks `Relays/` instead of reading `info.relays` on the same grounds as
+    `sellib.dnp_map.discover`: `sellib.rdb` builds a `RelayEntry` only for a
+    relay that owns a `.gle`, so a relay with settings and no diagram never
+    reached this tool. Measured on two RDBs of one station, each with a
+    SEL-2440 and a SEL-2414: `info.relays` is empty for both files. The model
+    and the address come from `relay_meta`, the function `sellib.rdb` builds
+    a `RelayEntry` with, so a relay that does own a `.gle` reads the same
+    either way.
+
+    This listing is also the gate on a relay name taken from a request: the
+    name becomes a path, and only a directory found here resolves.
+    """
+    relays_dir = info.extract_dir / "Relays"
+    if not relays_dir.is_dir():
+        return []
+    out = []
+    for d in sorted(relays_dir.iterdir(), key=lambda p: p.name):
+        if d.is_dir():
+            model, ip = relay_meta(info.extract_dir, d.name)
+            out.append(_SettingsRelay(name=d.name, model=model, ip=ip))
+    return out
+
+
 def _get_or_normalize_relay(
     st: SettingsCompareState, lock, rdb_key: str, relay_name: str,
 ) -> RelayModel | None:
@@ -53,12 +86,10 @@ def _get_or_normalize_relay(
     if cached is not None:
         return cached
 
-    # Find the matching RelayEntry and infer the family.
-    target_entry = None
-    for r in info.relays:
-        if r.name == relay_name:
-            target_entry = r
-            break
+    # Find the relay among the extraction's own directories and infer the
+    # family. Never `info.extract_dir / "Relays" / relay_name` first: the name
+    # is the client's.
+    target_entry = next((r for r in _relays_of(info) if r.name == relay_name), None)
     if target_entry is None:
         return None
     fam = family_from_relaytype(target_entry.model)
@@ -82,7 +113,7 @@ def rdb_summary(rdb_key: str, info: RdbInfo, kind: str = "rdb") -> dict:
     extraction is the same shape either way, so it is the one thing the
     `RdbInfo` cannot say for itself."""
     relays = []
-    for r in info.relays:
+    for r in _relays_of(info):
         fam = family_from_relaytype(r.model)
         relays.append({
             "name": r.name,

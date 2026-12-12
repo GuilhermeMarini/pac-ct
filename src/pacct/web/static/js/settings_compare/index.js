@@ -114,9 +114,11 @@
       return a.name < b.name ? -1 : 1;
     });
     // Quando uma familia ja foi escolhida, escondemos os reles das outras
-    // familias da lista (em vez de mostrar disabled). Reles que nao sao
-    // de protecao (SEL-2414/2440) ainda aparecem disabled, porque o usuario
-    // pode querer ver que eles existem mas nao sao comparaveis.
+    // familias da lista (em vez de mostrar disabled). Modelos sem catalogo
+    // de ajustes (um SEL-2032, um switch) ainda aparecem disabled, porque o
+    // usuario pode querer ver que eles existem mas nao sao comparaveis. O
+    // SEL-2414 e o SEL-2440 tem catalogo, e cada um e uma familia: um 2414
+    // so se compara com outro 2414.
     const visible = flat.filter(r =>
       !S.targetFamily || !r.family || r.family === S.targetFamily
     );
@@ -140,7 +142,7 @@
         ${badge}
         <span class="rdb-tag" title="${escapeHtml(r.rdb_filename)}">${escapeHtml(midTrunc(r.rdb_filename))}</span>
       `;
-      if (disabled) row.title = 'Nao e relé de protecao (provavelmente automacao/comunicacao).';
+      if (disabled) row.title = 'Modelo sem catálogo de ajustes no comparador.';
       row.addEventListener('click', (ev) => {
         ev.preventDefault();
         if (disabled) return;

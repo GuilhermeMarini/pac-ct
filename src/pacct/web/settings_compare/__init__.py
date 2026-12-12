@@ -5,7 +5,9 @@ settings extracted from RDBs.
 User flow:
 
   1. Pick one or more RDBs (fresh uploads or already extracted in `rdbs/`).
-  2. Choose up to 7 relays of the SAME family (3xx/4xx/7xx).
+  2. Choose up to 7 relays of the SAME family (2414/2440/3xx/4xx/7xx -- the
+     SEL-2414 and the SEL-2440 are a family each: not protection relays, but
+     they carry their settings in the 7xx's layout).
   3. Choose settings groups (tabs: L1, S1, A1, etc.).
   4. Read the diff per tab; each variable shows a per-row verdict:
      EQUAL / EQUAL_LOGIC_DIFF_COMMENT / EQUIVALENT / DIFFERENT.

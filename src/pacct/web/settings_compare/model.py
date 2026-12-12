@@ -169,6 +169,13 @@ R_SECTIONS: dict[tuple[str, str], tuple[Section, ...]] = {
                  exact=frozenset({"SER1", "SER2", "SER3"})),
     ),
 }
+# The SEL-2414 and the SEL-2440 -- two families -- both write the 7xx's
+# `set_R.txt`: SER chatter, SER1..4, EALIAS + ALIASn, ER/LER/PRE, FMRn, RAnn.
+# What the 7xx sections do not name (Signal Profile's SPAR/SPEN/SPLISTn, the
+# 2414's CR_* lists) lands in "Outros", and a section nothing falls into is
+# not rendered.
+R_SECTIONS[("2414", "R")] = R_SECTIONS[("7xx", "R")]
+R_SECTIONS[("2440", "R")] = R_SECTIONS[("7xx", "R")]
 
 
 def classify_variable(
