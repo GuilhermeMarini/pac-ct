@@ -147,6 +147,22 @@
   }
   .relay-head .ied-sel:focus { border-color: var(--accent); outline: none; }
   .relay-head .ied-sel.unmatched { border-color: var(--warn); }
+  /* A seta entre o IP e o IED copia para o campo o IP que o SCD da' ao IED
+     escolhido. Aponta para a ESQUERDA porque e' para la' que o valor vai.
+     Mesma caixa dos dois campos ao lado, para a linha nao mudar de altura. */
+  .relay-head .ip-copy {
+    font: inherit;
+    font-size: .9em;
+    padding: var(--s1) var(--s2);
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    cursor: pointer;
+  }
+  .relay-head .ip-copy:hover:not(:disabled),
+  .relay-head .ip-copy:focus-visible { border-color: var(--accent); outline: none; }
+  .relay-head .ip-copy:disabled { opacity: .4; cursor: default; }
   .relay-head .count {
     color: var(--text-2);
     font-weight: 400;
@@ -340,7 +356,10 @@
     ganha o campo <b>IED</b>, j&aacute; preenchido quando o IP &mdash; ou, na falta
     dele, o nome &mdash; bate com o SCD. Os dois arquivos nem sempre chamam o
     rel&eacute; do mesmo jeito: se n&atilde;o casou, ou casou errado, escolha na
-    lista. O que estiver escolhido vale para a fonte dos VB e para o MMS.</div>
+    lista. O que estiver escolhido vale para a fonte dos VB e para o MMS.
+    A seta <b>&larr;</b> entre os dois campos faz o caminho inverso: copia para
+    o IP o endere&ccedil;o que o SCD d&aacute; ao IED escolhido &mdash; para quando
+    o RDB traz o IP errado, ou nenhum.</div>
   <div class="note"><span class="n">7</span>Esta ferramenta &eacute; <b>compartilhada</b>:
     fala com um rel&eacute; f&iacute;sico por vez, ent&atilde;o todos os visitantes veem
     o mesmo diagrama. <b>Trocar GLE</b> derruba a sess&atilde;o de todo mundo.</div>

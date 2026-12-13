@@ -113,7 +113,26 @@ function fillIedSelect(row) {
   const show = scdIeds.length > 0;
   row.iedLabel.style.display = show ? '' : 'none';
   sel.style.display = show ? '' : 'none';
+  row.ipCopy.style.display = show ? '' : 'none';
   setIed(row, '', '');
+}
+
+// O IP que o SCD da' ao IED escolhido na linha; '' sem IED, ou sem IP.
+function iedIp(row) {
+  const ied = scdIeds.find(i => i.name === row.iedSel.value);
+  return (ied && ied.ip) || '';
+}
+
+// A seta so' fica ativa quando ha' o que copiar: um IED escolhido, com IP no
+// SCD, diferente do que o campo ja' tem. O titulo diz qual dos tres faltou.
+function paintCopy(row) {
+  const ip = iedIp(row);
+  const same = ip !== '' && ip === row.ipInput.value.trim();
+  row.ipCopy.disabled = !ip || same;
+  row.ipCopy.title = !row.iedSel.value ? 'Escolha um IED para copiar o IP dele'
+    : !ip ? 'O SCD n\u00e3o d\u00e1 IP a este IED'
+    : same ? 'O IP j\u00e1 \u00e9 o deste IED'
+    : 'Copiar ' + ip + ' (o IP deste IED no SCD) para o campo IP';
 }
 
 function setIed(row, ied, by) {
@@ -127,6 +146,7 @@ function setIed(row, ied, by) {
 function paintIed(row, title) {
   row.iedSel.classList.toggle('unmatched', !row.iedSel.value);
   row.iedSel.title = title;
+  paintCopy(row);
 }
 
 function askIeds(rows) {
@@ -264,8 +284,29 @@ function renderRdbInfo(data) {
       ipInput.classList.toggle('invalid',
         ipInput.value.trim() !== '' && !isValidIp(ipInput.value));
       rematchIed(relayRow);
+      paintCopy(relayRow);   // um IED escolhido 'a mao fica, e a seta muda
     });
     head.appendChild(ipInput);
+
+    // A seta copia para o campo o IP que o SCD da' ao IED escolhido -- o
+    // caminho inverso do casamento, para quando o RDB traz o IP errado ou
+    // nenhum. Aponta para a esquerda porque e' para la' que o valor vai.
+    const ipCopy = document.createElement('button');
+    ipCopy.type = 'button';
+    ipCopy.className = 'ip-copy';
+    ipCopy.textContent = '\u2190';
+    ipCopy.setAttribute('aria-label', 'Copiar o IP do IED escolhido para ' + r.name);
+    ipCopy.addEventListener('click', () => {
+      const ip = iedIp(relayRow);
+      if (!ip) return;
+      // Direto no campo, SEM disparar `input`: e' o `input` que manda o
+      // rematchIed desfazer uma escolha automatica, e aqui o IED escolhido e'
+      // justamente de onde o endereco veio -- ele fica.
+      ipInput.value = ip;
+      ipInput.classList.toggle('invalid', !isValidIp(ip));
+      paintCopy(relayRow);
+    });
+    head.appendChild(ipCopy);
 
     // O IED e' do RELE, como o IP e o modo: os varios GLE dele sao o mesmo
     // equipamento no SCD.
@@ -279,7 +320,7 @@ function renderRdbInfo(data) {
     iedSel.setAttribute('aria-label', 'IED do SCD para ' + r.name);
     head.appendChild(iedSel);
 
-    const relayRow = {relay: r.name, ipInput, iedLabel, iedSel, manual: false};
+    const relayRow = {relay: r.name, ipInput, ipCopy, iedLabel, iedSel, manual: false};
     iedSel.addEventListener('change', () => {
       // Voltar para o vazio devolve a linha ao casamento automatico.
       relayRow.manual = iedSel.value !== '';
