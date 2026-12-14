@@ -81,6 +81,9 @@ else:
 IMPORT_NAMES = {
     "pyserial": "serial",
     "telnetlib3": "telnetlib3",
+    # The distribution is `SELlib`, the package `sellib`. Without this line
+    # `import SELlib` fails on every installed tree and every boot runs pip.
+    "SELlib": "sellib",
 }
 
 

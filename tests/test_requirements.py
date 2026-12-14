@@ -107,6 +107,28 @@ def test_every_requirement_line_yields_a_package_name_app_py_can_import():
             f"{name!r} is not a package name app.py can import")
 
 
+def test_with_every_requirement_installed_the_boot_check_finds_nothing_missing():
+    """`missing_packages` IMPORTS each name to decide whether to run pip, so a
+    distribution whose import name differs from its own name has to be in
+    `IMPORT_NAMES` -- `pyserial` is `serial`. `SELlib` is `sellib`, and from
+    the rename on 2026-09-04 until this test it was not there: `import SELlib`
+    fails on any installed tree, so every boot of a clone ran
+    `pip install -r`. It went unseen because pip, finding everything
+    satisfied, needs no network to say so. It stops being harmless the day the
+    pin moves past what the venv has: offline, pip cannot resolve the new
+    floor, `app.py` exits on the failure, and no tool comes up -- the
+    substation case `install_requirements` exists to protect.
+
+    The suite runs in an environment with `requirements.txt` installed, so
+    the answer here must be the empty list. The check above it (no space, no
+    slash) asks only whether a name is a name; this one asks whether it
+    imports."""
+    app = _app_module()
+    assert app.missing_packages(app.parse_requirements(REQ)) == [], (
+        "a requirement that is installed does not import under its own name: "
+        "add it to IMPORT_NAMES in app.py")
+
+
 def test_the_venv_check_does_not_follow_the_symlink_back_home(monkeypatch):
     """`python3 app.py --web` is the documented way to launch, and it died.
 

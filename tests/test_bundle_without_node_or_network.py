@@ -230,5 +230,11 @@ def test_a_built_bundle_boots_and_serves_the_pilot_with_no_network(tmp_path):
             proc.kill()
             proc.wait(timeout=15)
 
-    # Nothing in the boot may have reached for a network.
-    assert _MARKER not in log.read_text(encoding="utf-8", errors="replace")
+    # Nothing in the boot may have reached for a network -- and nothing may
+    # have reached for pip either. The blocker alone cannot see the second:
+    # pip with every requirement satisfied answers from the venv and opens no
+    # socket, which is how a requirement `app.py` could not import ran pip on
+    # every boot for three months with this test green.
+    text = log.read_text(encoding="utf-8", errors="replace")
+    assert _MARKER not in text
+    assert "Todas as dependencias ja estao instaladas" in text, text
