@@ -10,12 +10,15 @@
     background: var(--bg); color: var(--text);
     display: grid;
     grid-template-columns: 1fr 280px;
-    grid-template-rows: auto auto auto 1fr;   /* header, abas, paginas, viewer */
+    /* header, abas, paginas, viewer, SER (a ultima linha so' ocupa altura
+       com o painel do SER aberto e encaixado) */
+    grid-template-rows: auto auto auto 1fr auto;
     grid-template-areas:
       "header header"
       "tabs   tabs"
       "pages  pages"
-      "viewer panel";
+      "viewer panel"
+      "ser    ser";
     min-height: 100vh;
   }
   body.panel-collapsed { grid-template-columns: 1fr 0; }
@@ -146,7 +149,8 @@
   /* Conectar/Desconectar: mesma forma dos outros, so a cor conta o estado. */
   #conn-toggle[data-state="live"]  { color: var(--ok);  border-color: var(--ok); }
   #conn-toggle[data-state="error"] { color: var(--err); border-color: var(--err); }
-  /* Notas alterna um painel: acende como as abas quando esta aberto. */
+  /* Notas e SER alternam um painel: acendem como as abas quando abertos. */
+  body.ser-open #ser-toggle,
   body.notes-open #notes-toggle {
     background: var(--accent-strong); border-color: var(--accent-strong);
     color: var(--accent-fg);
@@ -369,7 +373,8 @@
   .an-row .an-val  { color: var(--text); font-variant-numeric: tabular-nums; }
   .an-row.na .an-val { color: var(--text-2); font-style: italic; }
   @media (max-width: 900px) {
-    body { grid-template-columns: 1fr; grid-template-areas: "header" "tabs" "pages" "viewer" "panel"; }
+    body { grid-template-columns: 1fr; grid-template-rows: auto auto auto 1fr auto auto;
+           grid-template-areas: "header" "tabs" "pages" "viewer" "panel" "ser"; }
     body.panel-collapsed { grid-template-columns: 1fr; }
     #values-panel { border-left: none; border-top: 1px solid var(--border-ctl); max-height: 40vh; }
   }
@@ -638,6 +643,140 @@
   }
   body.tool-highlight #viewer { user-select: none; -webkit-user-select: none; }
 
+  /* --- SER do rele -----------------------------------------------------
+     Encaixado, fica a' direita (uma coluna a mais, depois dos valores) ou
+     embaixo (a ultima linha do grid), a escolha de quem usa. A direita e' o
+     padrao: a pagina do GLE e' alta e estreita, entao altura e' o que falta
+     ao desenho, e dos lados sobra. Destacado, o MESMO elemento muda de
+     documento e vai para a janela nova (ver `setupSer` em dashboard.js),
+     levando estas regras junto -- menos as de `body.ser-right`, que a janela
+     nova nao tem. */
+  #ser-panel {
+    grid-area: ser; display: none; flex-direction: column; position: relative;
+    /* O teto vale tambem para a altura SALVA: arrastada num monitor grande,
+       ela volta num notebook maior do que a tela inteira. */
+    height: var(--ser-h, 30vh); min-height: 0; max-height: 60vh;
+    background: var(--surface); border-top: 1px solid var(--border-ctl);
+    font-size: 11px;
+  }
+  body.ser-open #ser-panel { display: flex; }
+  /* Com o SER encaixado quem cede altura e' o desenho, que tem rolagem e zoom
+     proprios. Com o piso de 400px dele, numa tela de 768 a pagina passava da
+     janela e o fim do SER ficava embaixo da dobra. Na tela estreita tudo e'
+     empilhado e a pagina rola mesmo. */
+  @media (min-width: 901px) {
+    body.ser-open:not(.ser-right) #viewer { min-height: 120px; }
+
+    /* A coluna do SER e' `auto`: sem o painel na pagina (fechado, ou na
+       janela destacada) ela mede zero e o desenho fica com tudo. */
+    body.ser-right {
+      grid-template-columns: 1fr 280px auto;
+      grid-template-rows: auto auto auto 1fr;
+      grid-template-areas:
+        "header header header"
+        "tabs   tabs   tabs"
+        "pages  pages  pages"
+        "viewer panel  ser";
+    }
+    body.ser-right.panel-collapsed { grid-template-columns: 1fr 0 auto; }
+    /* `contain: size`: a altura e' a da linha, nunca a das mil linhas da
+       tabela, que sem isto esticavam a pagina inteira para baixo. */
+    body.ser-right #ser-panel {
+      width: var(--ser-w, 480px); max-width: 50vw;
+      height: auto; max-height: none; contain: size;
+      padding-left: 5px;
+      border-top: none; border-left: 1px solid var(--border-ctl);
+    }
+    body.ser-right #ser-resize {
+      position: absolute; left: 0; top: 0; bottom: 0; width: 5px; height: auto;
+      cursor: ew-resize;
+    }
+    /* A barra em tres linhas arrumadas, e nao onde calhar de quebrar: de quem
+       e' o SER e o fechar; os controles; o estado da leitura. */
+    body.ser-right .ser-who {
+      order: 1; flex: 1 1 calc(100% - 90px); min-width: 0;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    body.ser-right #ser-close { order: 2; }
+    body.ser-right #ser-refresh { order: 3; }
+    body.ser-right .ser-auto { order: 4; }
+    body.ser-right .ser-bar .spacer { order: 5; }
+    body.ser-right #ser-side { order: 6; }
+    body.ser-right #ser-detach { order: 7; }
+    body.ser-right .ser-status { order: 8; flex: 1 1 100%; }
+    /* Estreito: o estado leva o que precisa e o elemento, que quebra de
+       linha, fica com o resto. */
+    body.ser-right #ser-table col.ser-c-state { width: calc(13ch + 2 * var(--s2)); }
+  }
+  /* Empilhado (tela estreita) ou noutra janela, nao ha' lado a escolher. */
+  @media (max-width: 900px) { #ser-side { display: none; } }
+  body.ser-window #ser-side { display: none; }
+  /* Na janela destacada o painel e' a pagina inteira. */
+  body.ser-window { margin: 0; height: 100vh; display: flex; }
+  body.ser-window #ser-panel { display: flex; flex: 1 1 auto; height: auto; max-height: none; border-top: none; }
+  body.ser-window #ser-resize { display: none; }
+  #ser-resize { height: 5px; flex: 0 0 5px; cursor: ns-resize; background: var(--surface-2); }
+  #ser-resize:hover { background: var(--border-ctl); }
+  .ser-bar {
+    display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2);
+    padding: var(--s1) var(--s2); background: var(--surface-2);
+    border-bottom: 1px solid var(--border-ctl);
+  }
+  .ser-bar strong { font-size: 12px; }
+  .ser-bar .spacer { flex: 1 1 auto; }
+  .ser-who { font-family: var(--mono); color: var(--text-2); }
+  .ser-btn {
+    font: inherit; padding: 2px var(--s2); cursor: pointer;
+    background: var(--surface); color: var(--text);
+    border: 1px solid var(--border-ctl); border-radius: var(--radius);
+  }
+  .ser-btn:hover { background: var(--surface-3); }
+  .ser-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+  .ser-btn:disabled { opacity: .5; cursor: progress; }
+  .ser-auto { display: inline-flex; align-items: center; gap: var(--s1); }
+  #ser-period {
+    width: 5ch; font: inherit; padding: 1px var(--s1);
+    background: var(--surface); color: var(--text);
+    border: 1px solid var(--border-ctl); border-radius: var(--radius);
+  }
+  .ser-status { font-family: var(--mono); color: var(--text-2); }
+  .ser-status.error { color: var(--err); }
+  .ser-wrap { flex: 1 1 auto; min-height: 0; overflow: auto; }
+  /* `fixed`: as larguras vem do cabecalho, e nao do conteudo de mil linhas
+     -- mais rapido de desenhar, e o aviso de lacuna (uma celula larga) nao
+     alarga a data e a hora. */
+  #ser-table { border-collapse: collapse; width: 100%; table-layout: fixed; }
+  /* O tema da' a `td` e `th` fonte e tamanho proprios, diferentes entre os
+     tres; a largura das colunas abaixo e' medida em `ch`, entao a celula tem
+     que estar na MESMA fonte que a tabela e as `<col>`. */
+  #ser-table, #ser-table td { font-family: var(--mono); font-size: 11px; }
+  #ser-table th {
+    position: sticky; top: 0; z-index: 1; text-align: left;
+    background: var(--surface-2); color: var(--text-2); font-weight: 600;
+    padding: 2px var(--s2); border-bottom: 1px solid var(--border-ctl);
+  }
+  #ser-table td {
+    padding: 1px var(--s2); border-bottom: 1px solid var(--border);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  /* Data e hora do tamanho do texto (dd/mm/aaaa, hh:mm:ss.ssss); elemento e
+     estado dividem o resto. */
+  /* Nas `<col>`, que herdam a fonte da tabela; `border-box` vem do tema, entao
+     a largura inclui o padding das duas bordas da celula. */
+  #ser-table col.ser-c-date { width: calc(10ch + 2 * var(--s2) + 4px); }
+  #ser-table col.ser-c-time { width: calc(13ch + 2 * var(--s2) + 4px); }
+  #ser-table td.ser-el { white-space: normal; }
+  /* Os registros que chegaram na ultima leitura que trouxe algo. */
+  #ser-table tr.new td { background: var(--tint-sel); }
+  #ser-table tr.new td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+  /* Entre o mais antigo de uma leitura e o anterior a ela, quando o rele ja'
+     nao tinha o ultimo registro lido: eventos perdidos no proprio rele. */
+  #ser-table tr.gap td {
+    background: var(--tint-err); color: var(--err); text-align: center;
+    font-family: var(--sans); white-space: normal;
+  }
+  .ser-empty { padding: var(--s3); color: var(--text-2); font-family: var(--sans); }
+
   /* Notepad: painel fixo deslizante a partir da direita */
   #notes-panel {
     position: fixed;
@@ -855,6 +994,8 @@
     <span class="spacer"></span>
     <button id="conn-toggle" class="hbtn" type="button" data-state="idle"
             title="Conectar ou desconectar este diagrama">Conectar</button>
+    <button id="ser-toggle" class="hbtn" type="button" aria-controls="ser-panel" aria-expanded="false"
+            title="Registro de eventos (SER) do relé">SER</button>
     <button id="notes-toggle" class="hbtn" type="button" aria-controls="notes-panel" aria-expanded="false">Notas</button>
     <button id="panel-toggle" class="hbtn" type="button" aria-controls="values-panel" aria-expanded="true">Ocultar painel</button>
     <a id="back-to-home" class="hbtn" href="/" title="Voltar ao menu de ferramentas">&#x2190; Menu</a>
@@ -1010,6 +1151,35 @@
     <div id="analog-values">-</div>
   </section>
 </aside>
+
+<!-- SER do rele do diagrama em foco, lido do arquivo do SER por MMS (ver
+     `web/glv/ser.py`). Um elemento so': "Destacar" o leva para outra janela e
+     fechar a janela o traz de volta para ca. -->
+<section id="ser-panel" aria-label="SER do relé">
+  <div id="ser-resize"></div>
+  <div class="ser-bar">
+    <strong>SER</strong>
+    <span id="ser-who" class="ser-who"></span>
+    <button id="ser-refresh" class="ser-btn" type="button" title="Ler o SER do relé agora">Atualizar</button>
+    <label class="ser-auto" title="Ler o SER do relé sozinho, neste intervalo">
+      <input type="checkbox" id="ser-auto"> Automático a cada
+    </label>
+    <label class="ser-auto"><input type="number" id="ser-period" min="5" step="1" value="5"> s</label>
+    <span id="ser-status" class="ser-status" aria-live="polite"></span>
+    <span class="spacer"></span>
+    <button id="ser-side" class="ser-btn" type="button"></button>
+    <button id="ser-detach" class="ser-btn" type="button" title="Abrir o SER numa janela separada">Destacar</button>
+    <button id="ser-close" class="ser-btn" type="button" title="Fechar o SER">x</button>
+  </div>
+  <div class="ser-wrap">
+    <table id="ser-table">
+      <colgroup><col class="ser-c-date"><col class="ser-c-time"><col><col class="ser-c-state"></colgroup>
+      <thead><tr><th>Data</th><th>Hora</th><th>Elemento</th><th>Estado</th></tr></thead>
+      <tbody id="ser-rows"></tbody>
+    </table>
+    <div id="ser-empty" class="ser-empty"></div>
+  </div>
+</section>
 
 <aside id="notes-panel" aria-hidden="true">
   <div id="notes-header">

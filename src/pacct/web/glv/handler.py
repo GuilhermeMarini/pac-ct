@@ -31,6 +31,7 @@ from pacct.web.glv import events, load_template, scd_ieds
 from pacct.web.glv.diagram import build_diagram
 from pacct.web.glv.link import LinkPool
 from pacct.web.glv.notes import NOTE_MAX_BYTES
+from pacct.web.glv.ser import SerRegistry
 from pacct.web.glv.transport import DEFAULT_PORTS, SCAN_MMS
 from pacct.web.session import SessionHandler
 
@@ -86,10 +87,17 @@ class _GlvSession:
         self.scd_ieds: dict[str, tuple[scd_ieds.ScdIed, ...]] = {}
 
 
-def build_glv_handler(logger, sessions, defaults: GlvDefaults) -> type:
-    """Return the GLV handler class, mounted at `/glv/` by the dispatcher."""
+def build_glv_handler(logger, sessions, defaults: GlvDefaults,
+                      ser_registry: SerRegistry | None = None) -> type:
+    """Return the GLV handler class, mounted at `/glv/` by the dispatcher.
+
+    `ser_registry` is only ever passed by a test, to read the SER from a fake
+    relay; the application builds its own.
+    """
 
     pool = LinkPool(logger, max_links=defaults.max_links)
+    # Process-wide, like the pool: the SER is the relay's, not the visitor's.
+    ser_logs = ser_registry or SerRegistry(logger)
 
     def _new_session():
         st = _GlvSession()
@@ -515,8 +523,44 @@ def build_glv_handler(logger, sessions, defaults: GlvDefaults) -> type:
             if route in ("/group-state", "/note", "/highlights"):
                 self._notes_post(route, qs)
                 return
+            if route == "/ser":
+                self._ser(qs)
+                return
 
             self._send(404, "not found", "text/plain")
+
+        def _ser(self, qs) -> None:
+            """Read the relay's SER (see `ser.py`) and answer what came after
+            `?after=`. A POST because it talks to the relay every time it is
+            called -- a GET that does that would be a lie a cache could act on.
+
+            It needs the diagram for one thing, the relay's IP, and reads over
+            its own MMS connection: connected or not, telnet or MMS, the
+            diagram's link is never touched.
+            """
+            st, d = self._diagram(qs)
+            if d is None:
+                return
+            if defaults.no_relay:
+                self._send_json(409, {
+                    "error": "modo visualização (--no-relay): leitura do relé "
+                             "desabilitada nesta execução"})
+                return
+            if not d.ip:
+                self._send_json(409, {"error": "o diagrama não tem IP do relé"})
+                return
+            try:
+                after = int((qs.get("after") or ["0"])[0] or 0)
+            except ValueError:
+                self._send_json(400, {"error": "after inválido"})
+                return
+            log = ser_logs.log_for(d.ip)
+            log.refresh()
+            if log.error:
+                # 502: the request was fine, the relay behind it was not.
+                self._send_json(502, {"error": log.error})
+                return
+            self._send_json(200, {"relay": d.relay_name, **log.payload(after)})
 
         # -- escolha do RDB e criacao ---------------------------------------
 
