@@ -20,7 +20,7 @@ test can read:
 | | |
 |---|---|
 | `docs/HTTP-CONTRACT.md` | this file — the reasoning, the parameters, the oddities |
-| `tests/declared_routes.py` | the same 91 routes as data |
+| `tests/declared_routes.py` | the same 92 routes as data |
 | `tests/test_http_contract.py` | asserts the tree and the declaration agree **in both directions** |
 
 A route added to a handler and not declared fails the suite. A route deleted
@@ -41,7 +41,7 @@ and no more, and a declaration nobody verifies is worse than no declaration.
 ## The shape of the API
 
 - **Two verbs.** `GET` and `POST`. There is no `do_PUT` or `do_DELETE` anywhere
-  in the tree, and 86 routes are spelled with the two. `POST /remove` deletes a
+  in the tree, and 87 routes are spelled with the two. `POST /remove` deletes a
   file; `POST /diagrams/close` closes a tab.
 - **JSON in, JSON out**, with the exceptions named below: the screens are HTML,
   the downloads are bytes, one route is Server-Sent Events, and every
@@ -209,7 +209,7 @@ Mounted at `/files` — 4 routes.
 
 ### `glv` — Visualizador de Lógica
 
-Mounted at `/glv` — 29 routes.
+Mounted at `/glv` — 30 routes.
 
 | Method | Path | What it does |
 |---|---|---|
@@ -242,6 +242,7 @@ Mounted at `/glv` — 29 routes.
 | POST | `/note` | ?d= -- write a note. Refuses a body over NOTE_MAX_BYTES. |
 | POST | `/period` | ?d= {interval_ms} -- polling cadence. |
 | POST | `/select-rdb` | {sha256} -- point the tool at an RDB already in the project. |
+| POST | `/ser` | ?d=&after= -- read the relay's SER (its CSER.TXT or SER.TXT, over MMS) and answer the records after `after`. 502 when the relay fails. |
 
 **`/addresses`, both methods, answer the same body:**
 
@@ -283,6 +284,36 @@ above, and it is final for both uses of the SCD: the VB sources and the MMS map.
 Absent or `""`, the relay is matched when the SCD is read. An `ied` that is not
 in that SCD is a `400`, and in a batch it refuses the whole batch; with no
 `scd_sha`, or one that left the project, it is ignored.
+
+**`POST /ser` talks to the relay on every call**, which is why it is a POST: it
+reads `/REPORTS/CSER.TXT` -- or `/REPORTS/SER.TXT` on a relay without it, the
+311C -- over MMS file services on a connection of its own to port 102
+(`web/glv/ser.py`), never through the diagram's link, so it answers the same
+for a telnet, an MMS or a disconnected diagram. It takes no body.
+
+```json
+{"relay": "RELE1", "ip": "192.0.2.10", "last_seq": 1000, "total": 1000,
+ "reset": false,
+ "read": {"at": "14:21:17", "ms": 226, "bytes": 11827, "new": 0,
+          "bad_lines": 0, "gap": false, "raw_dates": false},
+ "records": [{"seq": 1000, "date": "14/12/2026", "time": "14:14:56.5366",
+              "stamp": "2026-12-14 14:14:56.536600", "element": "89-1 ABERTA",
+              "state": "89OPN1 - 1", "gap": false}]}
+```
+
+`seq` is this process's numbering of one relay's records and only grows; it is
+not the relay's record number, which shifts with every event. `records` holds
+those with `seq > after`, newest first. `reset: true` means `after` was ahead of
+the log (the server restarted): every record is sent and the client drops its
+copy. A record with `gap: true` is the oldest of a read that did not reach the
+previous newest record -- the relay no longer had it, so events between the
+two were lost on the relay itself. Two calls for one relay within a second
+share one read. `date` is always DD/MM/YYYY, except under `read.raw_dates: true`:
+the relay wrote its dates as text and nothing said which number is the month, so
+`date` and `stamp` carry the relay's own text. `400` for a non-integer `after`; `409` under `--no-relay` or
+for a diagram with no IP; `502` with the reason when the relay could not be
+read (no MMS on 102, file services disabled, neither file there, or a layout
+this reader does not know -- an error, never an empty SER).
 
 ### `vb_updater` — VB Updater
 
@@ -474,9 +505,9 @@ the library.
 
 ## What is tested, and what is not
 
-**Every one of the 86 tool routes is now executed by the suite**, measured by
+**Every one of the 87 tool routes is now executed by the suite**, measured by
 tracing the handler files during a full run rather than by grepping the tests
-for paths — 83 of 83 branch bodies (three branches serve two routes each). The
+for paths — 84 of 84 branch bodies (three branches serve two routes each). The
 five infrastructure routes have 31 tests of their own.
 
 Two harnesses, and the difference between them is itself part of the contract:

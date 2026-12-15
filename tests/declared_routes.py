@@ -67,7 +67,7 @@ INFRASTRUCTURE: tuple[Route, ...] = (
     Route("mount", "GET", "/library", "The visitor's project files. PEEKS the session and never creates one, so an empty answer means no session."),
 )
 
-#: The nine mounts' own routes, 86 of them.
+#: The nine mounts' own routes, 87 of them.
 ROUTES: tuple[Route, ...] = (
     # -- dashboard (the home, mounted at the root) ---------------------------
     Route("dashboard", "GET", "/", "The menu. Resolves <!--VERSION--> here; the nav and menu body are resolved by the dispatcher, which knows the theme."),
@@ -110,6 +110,7 @@ ROUTES: tuple[Route, ...] = (
     Route("glv", "POST", "/group-state", "?d= -- write the note groups."),
     Route("glv", "POST", "/note", "?d= -- write a note. Refuses a body over NOTE_MAX_BYTES."),
     Route("glv", "POST", "/highlights", "?d= -- write the highlights."),
+    Route("glv", "POST", "/ser", "?d=&after= -- read the relay's SER (its CSER.TXT or SER.TXT, over MMS) and answer the records after `after`. 502 when the relay fails."),
 
     # -- vb_updater ----------------------------------------------------------
     Route("vb_updater", "GET", "/", "The landing page."),

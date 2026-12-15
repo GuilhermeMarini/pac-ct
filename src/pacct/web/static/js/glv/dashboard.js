@@ -866,6 +866,380 @@ async function loadNoted(p) {
 })();
 
 // =============================================================================
+// SER DO RELE.
+//
+// O registro de eventos do rele do diagrama em foco, lido pelo servidor do
+// arquivo do SER (CSER.TXT ou SER.TXT) por MMS (ver `web/glv/ser.py`) -- numa
+// conexao propria, que nao para a leitura do desenho. Cada `POST /ser?after=` traz so' o que veio
+// depois do ultimo registro que este painel ja' tem, e o servidor le o
+// arquivo ate' achar esse registro, entao nenhum evento fica de fora por mais
+// que um defeito escreva entre duas leituras.
+//
+// "Destacar" leva o MESMO elemento para uma janela nova: o codigo continua
+// rodando aqui, entao o painel segue o diagrama em foco nas duas posicoes e
+// nao ha' uma segunda copia para manter igual. Fechar a janela o traz de
+// volta. O relogio do automatico roda na janela onde o painel esta: uma aba
+// em segundo plano tem os timers espacados pelo navegador, e a janela do SER
+// e' justamente a que fica na frente.
+// =============================================================================
+let serCtl = null;
+
+(function setupSer() {
+  const panel    = document.getElementById('ser-panel');
+  const home     = document.getElementById('notes-panel');   // o painel volta para antes dela
+  const toggleBt = document.getElementById('ser-toggle');
+  const refreshBt= document.getElementById('ser-refresh');
+  const autoCb   = document.getElementById('ser-auto');
+  const periodIn = document.getElementById('ser-period');
+  const statusEl = document.getElementById('ser-status');
+  const whoEl    = document.getElementById('ser-who');
+  const rowsEl   = document.getElementById('ser-rows');
+  const emptyEl  = document.getElementById('ser-empty');
+  const detachBt = document.getElementById('ser-detach');
+  const closeBt  = document.getElementById('ser-close');
+  const sideBt   = document.getElementById('ser-side');
+  const resizeEl = document.getElementById('ser-resize');
+  if (!panel) return;
+
+  const OPEN_KEY = 'glv-ser-open', AUTO_KEY = 'glv-ser-auto';
+  const PERIOD_KEY = 'glv-ser-period', HEIGHT_KEY = 'glv-ser-height';
+  const SIDE_KEY = 'glv-ser-side', WIDTH_KEY = 'glv-ser-width';
+  const MIN_PERIOD_S = 5;          // uma leitura vai de ~12 kB (411L) ao arquivo inteiro (2440: 3 a 4 s)
+  const MAX_ROWS = 5000;           // o mesmo teto do servidor
+
+  function stored(key) { try { return localStorage.getItem(key); } catch (e) { return null; } }
+  function store(key, v) { try { localStorage.setItem(key, v); } catch (e) {} }
+
+  let open = stored(OPEN_KEY) === '1';
+  let right = stored(SIDE_KEY) !== 'bottom';      // a' direita, salvo se pediu embaixo
+  let auto = stored(AUTO_KEY) === '1';
+  let period = Math.max(MIN_PERIOD_S, parseInt(stored(PERIOD_KEY), 10) || MIN_PERIOD_S);
+  let win = null;                  // a janela destacada, quando ha'
+  let diagram = null, ip = '', relay = '';
+  let inflight = false;
+  let timer = null, timerHost = null;
+  // Por IP, e nao por diagrama: dois diagramas do mesmo rele mostram o mesmo
+  // SER, e voltar para um rele ja' lido nao baixa tudo de novo.
+  const byIp = new Map();
+
+  function entry(key) {
+    let e = byIp.get(key);
+    if (!e) {
+      e = { records: [], lastSeq: 0, fresh: new Set(), read: null, error: '' };
+      byIp.set(key, e);
+    }
+    return e;
+  }
+
+  function shown() { return open || !!(win && !win.closed); }
+
+  function setStatus(text, isError) {
+    statusEl.textContent = text;
+    statusEl.classList.toggle('error', !!isError);
+  }
+
+  function seconds(ms) {
+    return (ms / 1000).toLocaleString('pt-BR', { maximumFractionDigits: 2 }) + ' s';
+  }
+
+  function describe(e) {
+    if (e.error) return [e.error, true];
+    if (!e.read) return ['', false];
+    const r = e.read;
+    const parts = ['lido às ' + r.at];
+    // Na primeira carga tudo seria "novo": diz so' quantos ha'.
+    if (!e.initial) parts.push(r.new === 1 ? '1 novo' : r.new + ' novos');
+    parts.push(e.records.length + ' registros');
+    parts.push(seconds(r.ms));
+    if (r.bad_lines) parts.push(r.bad_lines + ' linha(s) ilegível(is) descartada(s)');
+    // Dia e mes sem nada que diga qual e' qual (ajuste DATE_F): sai o texto
+    // do rele, e quem le precisa saber que nao e' dd/mm garantido.
+    if (r.raw_dates) parts.push('datas na ordem do relé (DATE_F)');
+    return [parts.join(' · '), false];
+  }
+
+  function cell(tr, text, cls) {
+    const td = document.createElement('td');
+    td.textContent = text;
+    if (cls) td.className = cls;
+    tr.appendChild(td);
+    return td;
+  }
+
+  function render() {
+    const e = entry(ip);
+    const frag = document.createDocumentFragment();
+    for (const r of e.records) {
+      const tr = document.createElement('tr');
+      if (e.fresh.has(r.seq)) tr.className = 'new';
+      // O estado pode sair cortado na coluna estreita: inteiro aqui.
+      tr.title = [r.stamp, r.element, r.state].filter(Boolean).join(' · ');
+      cell(tr, r.date);
+      cell(tr, r.time);
+      cell(tr, r.element, 'ser-el');
+      cell(tr, r.state);
+      frag.appendChild(tr);
+      if (r.gap) {
+        // A lista vai do mais novo para o mais antigo: o aviso fica logo
+        // ABAIXO do mais antigo da leitura que nao emendou na anterior.
+        const g = document.createElement('tr');
+        g.className = 'gap';
+        const td = cell(g, 'Possível lacuna: o relé já não tinha o último registro lido antes ' +
+          'deste. Mais eventos do que cabem no SER dele chegaram entre as duas ' +
+          'leituras, ou o SER foi apagado. O que houve entre as duas se perdeu no próprio relé.');
+        td.colSpan = 4;
+        frag.appendChild(g);
+      }
+    }
+    rowsEl.replaceChildren(frag);
+    emptyEl.hidden = e.records.length > 0;
+    emptyEl.textContent = !diagram ? 'Nenhum diagrama aberto.'
+      : !ip ? 'Este diagrama não tem o IP do relé.'
+      : inflight ? 'Lendo o SER do relé...'
+      : e.error ? 'Não foi possível ler o SER deste relé.'
+      : e.read ? 'O SER deste relé está vazio.'
+      : 'Nenhum registro lido ainda. Use Atualizar.';
+    const [text, isError] = describe(e);
+    setStatus(text, isError);
+  }
+
+  function merge(e, data) {
+    if (data.reset) { e.records = []; e.lastSeq = 0; }
+    const first = e.lastSeq === 0;
+    e.initial = first;
+    const got = data.records || [];
+    if (got.length) {
+      // Destacados: os que chegaram na ultima leitura que trouxe algo. A
+      // primeira carga nao destaca nada -- tudo seria "novo".
+      e.fresh = first ? new Set() : new Set(got.map(r => r.seq));
+      e.records = got.concat(e.records);
+      if (e.records.length > MAX_ROWS) e.records.length = MAX_ROWS;
+    }
+    e.lastSeq = data.last_seq || e.lastSeq;
+    e.read = data.read || null;
+    e.error = '';
+  }
+
+  async function refresh() {
+    clearTimer();
+    if (!shown() || !diagram) return;
+    if (!ip) { render(); return; }
+    if (inflight) return;
+    inflight = true;
+    refreshBt.disabled = true;
+    const key = ip, e = entry(key);
+    if (!e.records.length) render();     // "Lendo..." no lugar da tabela vazia
+    setStatus('lendo o SER do relé...', false);
+    try {
+      const r = await fetch(withD('/ser?after=' + e.lastSeq, diagram), { method: 'POST' });
+      const data = await r.json().catch(() => ({}));
+      if (r.ok) merge(e, data);
+      else e.error = data.error || ('erro ' + r.status + ' ao ler o SER');
+    } catch (err) {
+      e.error = 'sem resposta do servidor do PAC CT';
+    } finally {
+      inflight = false;
+      refreshBt.disabled = false;
+      // O foco mudou de rele durante a leitura: a leitura do novo foi recusada
+      // pelo `inflight` e e' feita agora.
+      if (key === ip) { render(); schedule(); } else refresh();
+    }
+  }
+
+  function clearTimer() {
+    if (timer !== null && timerHost) {
+      try { timerHost.clearTimeout(timer); } catch (err) { /* janela ja' fechada */ }
+    }
+    timer = null; timerHost = null;
+  }
+
+  function schedule() {
+    clearTimer();
+    if (!auto || !shown() || !ip) return;
+    timerHost = (win && !win.closed) ? win : window;
+    timer = timerHost.setTimeout(refresh, period * 1000);
+  }
+
+  // A' direita, abrir, fechar, arrastar e destacar mudam a LARGURA do desenho,
+  // e o zoom manual e' relativo a ela (ver `zoomCtl.keepScale`). `ready`
+  // porque `zoomCtl` e' criado depois deste bloco.
+  let ready = false;
+  function reflow(change) {
+    if (ready) zoomCtl.keepScale(change); else change();
+  }
+
+  function setOpen(next) {
+    open = next;
+    reflow(() => document.body.classList.toggle('ser-open', open || !!(win && !win.closed)));
+    toggleBt.setAttribute('aria-expanded', shown() ? 'true' : 'false');
+    store(OPEN_KEY, open ? '1' : '0');
+  }
+
+  // --- destacar / encaixar --------------------------------------------------
+  function titleFor() { return 'SER' + (relay ? ' — ' + relay : '') + ' · PAC CT'; }
+
+  function detach() {
+    // Sem `noopener`: e' por esta referencia que o painel e' movido e
+    // continua sendo controlado daqui.
+    const w = window.open('', 'glv-ser', 'popup,width=960,height=460');
+    if (!w) {
+      setStatus('o navegador bloqueou a janela -- permita janelas pop-up para este endereço', true);
+      return;
+    }
+    const doc = w.document;
+    doc.head.replaceChildren();
+    doc.body.replaceChildren();
+    doc.title = titleFor();
+    const theme = document.documentElement.getAttribute('data-theme');
+    if (theme) doc.documentElement.setAttribute('data-theme', theme);
+    doc.documentElement.lang = document.documentElement.lang || 'pt-BR';
+    const meta = doc.createElement('meta');
+    meta.setAttribute('charset', 'utf-8');
+    doc.head.appendChild(meta);
+    // As mesmas folhas de estilo desta pagina: o tema (com as fontes, em URL
+    // absoluta) e o <style> do GLV, onde estao as regras do painel.
+    for (const n of document.head.querySelectorAll('link[rel="stylesheet"], style')) {
+      if (n.tagName === 'LINK') {
+        const l = doc.createElement('link');
+        l.rel = 'stylesheet';
+        l.href = n.href;                 // ja' resolvida, absoluta
+        doc.head.appendChild(l);
+      } else {
+        const s = doc.createElement('style');
+        s.textContent = n.textContent;
+        doc.head.appendChild(s);
+      }
+    }
+    doc.body.className = 'ser-window';
+    reflow(() => doc.body.appendChild(panel));   // adota o no' -- os ouvintes vao junto
+    win = w;
+    detachBt.textContent = 'Encaixar';
+    detachBt.title = 'Trazer o SER de volta para a página do diagrama';
+    w.addEventListener('pagehide', dock);
+    setOpen(true);
+    schedule();                          // o relogio passa para a janela nova
+    w.focus();
+  }
+
+  // Volta o painel para a pagina. Chamado ao fechar a janela (pelo `pagehide`
+  // dela ou pela verificacao abaixo) e pelo botao "Encaixar".
+  function dock() {
+    const w = win;
+    if (!w) return;
+    win = null;
+    clearTimer();
+    reflow(() => home.before(panel));
+    detachBt.textContent = 'Destacar';
+    detachBt.title = 'Abrir o SER numa janela separada';
+    try { if (!w.closed) w.close(); } catch (err) {}
+    setOpen(open);
+    schedule();
+  }
+
+  // Rede de seguranca para um `pagehide` que nao chegou.
+  setInterval(() => { if (win && win.closed) dock(); }, 1000);
+  // Sair desta pagina (F5, "+ Diagrama") leva o controle junto: a janela
+  // destacada ficaria com um painel morto.
+  window.addEventListener('pagehide', () => {
+    if (win && !win.closed) { try { win.close(); } catch (err) {} }
+  });
+
+  // --- controles ---------------------------------------------------------------
+  toggleBt.addEventListener('click', () => {
+    if (win && !win.closed) { win.focus(); return; }
+    setOpen(!open);
+    if (open) refresh(); else clearTimer();
+  });
+  closeBt.addEventListener('click', () => {
+    open = false;
+    if (win) dock(); else setOpen(false);
+    clearTimer();
+  });
+  detachBt.addEventListener('click', () => { if (win) dock(); else detach(); });
+  refreshBt.addEventListener('click', () => refresh());
+
+  autoCb.checked = auto;
+  autoCb.addEventListener('change', () => {
+    auto = autoCb.checked;
+    store(AUTO_KEY, auto ? '1' : '0');
+    if (auto) refresh(); else clearTimer();
+  });
+
+  periodIn.value = String(period);
+  periodIn.addEventListener('change', () => {
+    const v = parseInt(periodIn.value, 10);
+    period = Math.max(MIN_PERIOD_S, Number.isFinite(v) ? v : MIN_PERIOD_S);
+    periodIn.value = String(period);
+    store(PERIOD_KEY, String(period));
+    schedule();
+  });
+
+  // Onde fica encaixado: a' direita do desenho ou embaixo dele.
+  function applySide() {
+    reflow(() => document.body.classList.toggle('ser-right', right));
+    sideBt.textContent = right ? 'Embaixo' : 'À direita';
+    sideBt.title = right ? 'Pôr o SER embaixo do desenho' : 'Pôr o SER à direita do desenho';
+    resizeEl.title = right ? 'Arraste para mudar a largura' : 'Arraste para mudar a altura';
+  }
+  sideBt.addEventListener('click', () => {
+    right = !right;
+    store(SIDE_KEY, right ? 'right' : 'bottom');
+    applySide();
+  });
+
+  // Tamanho do painel encaixado: arrastar a borda que encosta no desenho. Um
+  // valor guardado para cada posicao.
+  const savedH = parseInt(stored(HEIGHT_KEY), 10);
+  if (savedH > 0) panel.style.setProperty('--ser-h', savedH + 'px');
+  const savedW = parseInt(stored(WIDTH_KEY), 10);
+  if (savedW > 0) panel.style.setProperty('--ser-w', savedW + 'px');
+  resizeEl.addEventListener('mousedown', (ev) => {
+    ev.preventDefault();
+    // Na tela estreita tudo e' empilhado e a posicao a' direita nao vale: quem
+    // diz qual borda e' esta e' o cursor que o CSS deu a ela.
+    const wide = getComputedStyle(resizeEl).cursor === 'ew-resize';
+    const box = panel.getBoundingClientRect();
+    function move(e2) {
+      // Os mesmos tetos do CSS (`max-width: 50vw`, `max-height: 60vh`).
+      const px = wide
+        ? Math.min(window.innerWidth * 0.5, Math.max(300, box.width + (ev.clientX - e2.clientX)))
+        : Math.min(window.innerHeight * 0.6, Math.max(100, box.height + (ev.clientY - e2.clientY)));
+      reflow(() => panel.style.setProperty(wide ? '--ser-w' : '--ser-h', Math.round(px) + 'px'));
+    }
+    function up() {
+      document.removeEventListener('mousemove', move);
+      document.removeEventListener('mouseup', up);
+      const now = panel.getBoundingClientRect();
+      store(wide ? WIDTH_KEY : HEIGHT_KEY, String(Math.round(wide ? now.width : now.height)));
+    }
+    document.addEventListener('mousemove', move);
+    document.addEventListener('mouseup', up);
+  });
+
+  applySide();
+  setOpen(open);
+  render();
+  ready = true;
+
+  serCtl = {
+    // O diagrama em foco mudou. Mesmo rele (mesmo IP): nada a fazer.
+    follow(id, relayName) {
+      const tab = tabFromId(id);
+      const nextIp = (tab && tab.ip) || '';
+      diagram = id || null;
+      relay = relayName || (tab && tab.relay) || '';
+      whoEl.textContent = relay ? relay + (nextIp ? ' · ' + nextIp : '') : nextIp;
+      whoEl.title = whoEl.textContent;         // sai cortado na coluna estreita
+      if (win && !win.closed) win.document.title = titleFor();
+      if (nextIp === ip && byIp.has(ip)) return;
+      ip = nextIp;
+      render();
+      if (shown()) refresh();
+    },
+  };
+})();
+
+// =============================================================================
 // Ferramentas: Mouse (select) / Highlighter
 // =============================================================================
 let currentTool = 'select';
@@ -2800,6 +3174,7 @@ function syncScreen() {
   unreachCtl.reset();
   if (vbSourceCtl) vbSourceCtl.onFocus();
   if (addressCtl) addressCtl.reset();
+  if (serCtl) serCtl.follow(cur.diagram, cur.relay);
 }
 
 function applyMeta(p, meta) {
