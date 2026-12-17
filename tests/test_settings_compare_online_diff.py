@@ -81,6 +81,12 @@ def test_an_ip_address_is_not_taken_for_a_number_with_decimals(tmp_path):
     assert row["NETASPD"]["worst_verdict"] == "DIFFERENT"
 
 
+def test_decimals_in_a_text_are_not_numbers(tmp_path):
+    """Only an equation is calculated; in a label, 1.10 and 1.1 are two versions."""
+    row = _variables(_payload(tmp_path, [_p5("VERSAO 1.10"), _p5("VERSAO 1.1")], "P5"))
+    assert row["NETASPD"]["worst_verdict"] == "DIFFERENT"
+
+
 # -- one side only -------------------------------------------------------------
 
 _S1_FILE = {"SET_S1.TXT": b'[S1]\r\nCTRW,"240"\r\n87TAPCC,"5.00"\r\n'}
@@ -95,6 +101,21 @@ def test_a_setting_on_one_side_says_which_side_when_one_source_is_online(tmp_pat
         "CTRW": "EQUAL", "87TAPCC": "ONLY_FILE", "LL": "ONLY_ONLINE"}
     # "presente em 1 de 2 reles" beside it would say the same thing twice.
     assert {r["fields"][0]["note"] for r in rows.values()} == {None}
+
+
+def test_a_field_on_one_side_does_not_hide_another_that_differs(tmp_path):
+    """One-sided settings stay out of a tab's number and have a filter of their
+    own, so a timer counted as one of them takes its changed equation along."""
+    sides = [{"set_L1.txt": b'[L1]\r\nSV01,"IN101"\r\nSV01PU,"0.00"\r\nSV01DO,"0.00"\r\n'},
+             {"set_L1.txt": b'[L1]\r\nSV01,"IN102"\r\nSV01DO,"0.00"\r\n'}]
+    row = _variables(_payload(tmp_path, sides, "L1", "SEL-751", online=True))["SV01"]
+    assert {f["name"]: f["verdict"] for f in row["fields"]} == {
+        "input": "DIFFERENT", "pickup": "ONLY_FILE", "dropout": "EQUAL"}
+    assert row["worst_verdict"] == "DIFFERENT"
+
+    sides[1] = {"set_L1.txt": b'[L1]\r\nSV01,"IN101"\r\nSV01DO,"0.00"\r\n'}
+    row = _variables(_payload(tmp_path / "b", sides, "L1", "SEL-751", online=True))["SV01"]
+    assert row["worst_verdict"] == "ONLY_FILE"
 
 
 def test_between_files_a_one_sided_setting_is_still_missing(tmp_path):

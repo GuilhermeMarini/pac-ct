@@ -37,14 +37,16 @@ class _Tool:
     def __init__(self, tmp_path, relay=None, files=None):
         self.relay = relay or relay_411l()
         self.h = build(build_settings_compare_handler, tmp_path, make_client=self._client)
-        self.gate: threading.Event | None = None
+        self.gate: threading.Event | None = None     # holds whoever goes to IP
+        self.asked: list[str] = []
         info = fake_rdb(tmp_path, {NAME: files or _FILE, "RTAC": {}},
                         models={NAME: "SEL-411L", "RTAC": "SEL-2032"})
         self.h.add_rdb(info)
         self.ref = {"rdb_key": info.sha256[:12], "relay_name": NAME}
 
     def _client(self, ip, port):
-        if self.gate is not None:
+        self.asked.append(ip)
+        if self.gate is not None and ip == IP:
             assert self.gate.wait(5)
         return self.relay.client(ip, port)
 
@@ -55,7 +57,9 @@ class _Tool:
         return self.h.get(f"/online/status?id={reading_id}", **kw)
 
     def read(self, *groups, **more) -> dict:
-        reading_id = self.start(*groups, **more).json()["id"]
+        return self.wait(self.start(*groups, **more).json()["id"])
+
+    def wait(self, reading_id) -> dict:
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             snap = self.status(reading_id).json()
@@ -213,6 +217,27 @@ def test_starting_again_cancels_the_reading_that_was_running(tool):
     states = [tool.status(i).json()["state"] for i in (first, second)]
     tool.gate.set()
     assert states == ["cancelled", "running"]
+
+
+def test_the_relay_never_has_two_readings_of_one_session(tool):
+    tool.gate = threading.Event()
+    tool.start("L1")
+    while not tool.asked:
+        time.sleep(0.005)
+    second = tool.start("L1").json()["id"]
+    time.sleep(0.1)
+    asked = list(tool.asked)
+    tool.gate.set()
+    assert asked == [IP]
+    assert tool.wait(second)["state"] == "done"
+
+
+def test_a_reading_of_another_address_does_not_wait(tool):
+    """The first one went to a wrong IP and will hang until it times out."""
+    tool.gate = threading.Event()
+    tool.start("L1")
+    assert tool.read("L1", ip="192.0.2.99")["state"] == "done"
+    tool.gate.set()
 
 
 # -- refusals ------------------------------------------------------------------

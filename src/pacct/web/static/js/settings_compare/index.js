@@ -462,7 +462,8 @@
     $('read-list').innerHTML = readRow('Conexão', `MMS em ${snap.ip}:102`, connection, '', true)
       + readRow('Identificação', said, identity, '', true)
       + snap.rows.map((f) => {
-        const state = !over ? f.state : f.state === 'wait' ? 'skipped' : f.state === 'run' ? 'bad' : f.state;
+        const state = f.state === 'ok' && f.note ? 'warn' : !over ? f.state
+          : f.state === 'wait' ? 'skipped' : f.state === 'run' ? 'bad' : f.state;
         return readRow(f.file, f.note ? `${f.label}: ${f.note}` : f.label, state,
           f.state === 'ok' || f.state === 'run' ? kb(f.size) : '');
       }).join('');
@@ -543,10 +544,12 @@
 
     const absent = snap.rows.filter((f) => f.state === 'absent').map((f) => f.file);
     const bad = snap.rows.filter((f) => f.state === 'bad').map((f) => f.file);
+    const partial = snap.rows.filter((f) => f.state === 'ok' && f.note);
     const compare = async () => {
       const note = [
         absent.length ? `O relé não tem ${plural(absent.length, 'arquivo escolhido', 'dos arquivos escolhidos')}: ${absent.join(', ')}.` : '',
         bad.length ? `Fora da comparação, porque a leitura falhou: ${bad.join(', ')}.` : '',
+        partial.length ? `Lido em parte: ${partial.map((f) => `${f.file} (${f.note})`).join(', ')}. O que está nessas linhas aparece como só no arquivo.` : '',
       ].filter(Boolean).join(' ');
       const error = await runDiff([S.selectedRelays[0], { rdb_key: snap.key, relay_name: r.name }],
         snap.read, note, mine);
@@ -916,7 +919,7 @@
   $('back-to-2').addEventListener('click', () => setStep(2));
   $('filter-name').addEventListener('input', (ev) => { S.filterText = ev.target.value; renderDiffContent(); });
   $('filter-all').addEventListener('click', () => {
-    for (const [vk] of verdictOrder()) S.visibleVerdicts.add(vk);
+    for (const vk in VERDICT_LABEL) S.visibleVerdicts.add(vk);
     renderVerdictFilters(); renderDiffContent();
   });
   $('filter-none').addEventListener('click', () => {
@@ -925,7 +928,9 @@
   });
   $('filter-diffs').addEventListener('click', () => {
     S.visibleVerdicts.clear();
-    for (const [vk] of verdictOrder()) if (vk !== 'EQUAL') S.visibleVerdicts.add(vk);
+    // Todos, e nao so' os desta comparacao: o filtro vale para a proxima, e
+    // FALTANTE nao existe com o rele online nem "so' no rele" entre arquivos.
+    for (const vk in VERDICT_LABEL) if (vk !== 'EQUAL') S.visibleVerdicts.add(vk);
     renderVerdictFilters(); renderDiffContent();
   });
 

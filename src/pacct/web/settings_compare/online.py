@@ -48,6 +48,10 @@ from pacct.web import mms_files
 CFG_PATH = "/CFG.TXT"
 SETTINGS_DIR = "/SETTINGS/"
 
+# How long a reading waits for the one it replaced: a silent relay takes the
+# client's 10 s to give up on the answer, and as much again on the close.
+WAIT_S = 25.0
+
 # Where each family keeps the name the engineer gave the relay. The 24xx call
 # it DID; the rest is the settings file every one of them has.
 ID_SETTING: dict[Family, tuple[str, str]] = {
@@ -142,6 +146,7 @@ class Reading:
         self._accept_mismatch = accept_mismatch
         self._logger = logger
         self._stop = threading.Event()
+        self._ended = threading.Event()         # `run` is over, connection closed
         self._paths: dict[str, str] = {}        # base name, lower case -> relay path
         self._have: set[str] = set()            # base names already on disk
         self._lock = threading.Lock()
@@ -186,11 +191,14 @@ class Reading:
 
     # -- the reading -----------------------------------------------------------
 
-    def run(self, make_client: Callable[[str, int], Any] = mms_files.default_client) -> None:
-        """Read it all. Never raises: there is nobody above the thread, and an
-        exception that got out would leave the screen on "lendo" for ever."""
+    def run(self, make_client: Callable[[str, int], Any] = mms_files.default_client,
+            after: Sequence[Reading] = ()) -> None:
+        """Read it all, once the readings in `after` have let go of the relay.
+        Never raises: there is nobody above the thread, and an exception that
+        got out would leave the screen on "lendo" for ever."""
         client = None
         try:
+            self._wait_for(after)
             self._check()
             client = make_client(self.ip, mms_files.MMS_PORT)
             client.connect()
@@ -215,6 +223,7 @@ class Reading:
                     client.close()
                 except Exception:
                     pass        # the relay may have closed it first
+            self._ended.set()
 
     def _read(self, client) -> None:
         cfg = self._get_if_there(client, CFG_PATH)
@@ -300,12 +309,24 @@ class Reading:
         target = self._relay_dir / group.file_basename
         with self._lock:
             row["size"] = target.stat().st_size
-        if parse_settings_file(target).lines:
-            self._row(row, "ok")
-        else:
+        parsed = parse_settings_file(target)
+        if not parsed.lines:
             self._row(row, "bad", "formato não reconhecido: nenhum ajuste lido")
+        elif n := len(parsed.unread):
+            self._row(row, "ok", f"{n} linha não reconhecida" if n == 1
+                      else f"{n} linhas não reconhecidas")
+        else:
+            self._row(row, "ok")
 
     # -- small parts -----------------------------------------------------------
+
+    def _wait_for(self, others: Sequence[Reading]) -> None:
+        """A cancelled reading stops at its next chunk, or when the relay that
+        went silent times out. Past that it is not coming back."""
+        deadline = time.monotonic() + WAIT_S
+        for other in others:
+            while not other._ended.wait(0.05) and time.monotonic() < deadline:
+                self._check()
 
     def _get_if_there(self, client, path: str) -> bytes | None:
         try:

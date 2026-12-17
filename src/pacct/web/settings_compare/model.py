@@ -70,7 +70,7 @@ class VariableRow:
 # OR IN101 vs PSV01 := VB042 OR IN101). It can be a benign renumbering OR a
 # completely different signal -- it needs human review, but it is not
 # "definitely different".
-def _verdict_severity(v: str) -> int:
+def verdict_severity(v: str) -> int:
     return {
         "EQUAL": 0,
         "EQUAL_LOGIC_DIFF_COMMENT": 1,
@@ -125,7 +125,7 @@ def _respelled(texts: list[str], kind: CmpKind) -> str | None:
     """
     if kind in ("enum", "string") and len({t.strip().casefold() for t in texts}) == 1:
         return "só muda maiúscula/minúscula"
-    if kind in ("logic", "string") and len({_plain_numbers(t) for t in texts}) == 1:
+    if kind == "logic" and len({_plain_numbers(t) for t in texts}) == 1:
         return "mesmos números, com outras casas decimais"
     return None
 
@@ -268,7 +268,7 @@ def _compute_field_row(
             b_body = c.body or c.value
             if not _is_vb_only_diff(a_body, b_body):
                 all_diffs_vb_only = False
-        if _verdict_severity(r.verdict) > _verdict_severity(worst):
+        if verdict_severity(r.verdict) > verdict_severity(worst):
             worst = r.verdict
             note = r.note
 
@@ -373,7 +373,7 @@ def collect_variables(
         # were already applied in _compute_field_row.
         worst = "EQUAL"
         for fr in field_rows:
-            if _verdict_severity(fr.verdict) > _verdict_severity(worst):
+            if verdict_severity(fr.verdict) > verdict_severity(worst):
                 worst = fr.verdict
 
         rows.append(VariableRow(

@@ -155,14 +155,17 @@ def register_online(st: SettingsCompareState, lock, key: str,
         st.online[key] = source
 
 
-def start_reading(st: SettingsCompareState, lock, reading: Reading) -> None:
-    """Make `reading` the one that is running. A relay takes few connections at
-    a time, and whoever starts again is no longer looking at the last one."""
+def start_reading(st: SettingsCompareState, lock, reading: Reading) -> list[Reading]:
+    """Make `reading` the one that is running: whoever starts again is no longer
+    looking at the last one. Returns the ones it has to wait for, those talking
+    to the same relay. One at another address is not waited for: it is often the
+    wrong IP just corrected, hanging until it times out."""
     with lock:
         running = list(st.readings.values())
         st.readings[reading.id] = reading
     for other in running:
         other.cancel()
+    return [other for other in running if other.ip == reading.ip]
 
 
 def reading_status(st: SettingsCompareState, lock, reading: Reading) -> dict:
@@ -296,13 +299,22 @@ def compute_diff_payload(
         on_relay = any(c.present and c.relay.split("|")[0] in online for c in fr.cells)
         return "ONLY_ONLINE" if on_relay else "ONLY_FILE"
 
+    def _worst(vr: model.VariableRow) -> str:
+        """Between files a missing field outranks a different one. Here it must
+        not: the one-sided settings are left out of a tab's number and have a
+        filter of their own, and would take the difference with them."""
+        if vr.worst_verdict != "MISSING" or len(online) != 1:
+            return vr.worst_verdict
+        both = [fr for fr in vr.fields if fr.verdict not in ("MISSING", "EQUAL")]
+        if both:
+            return max(both, key=lambda fr: model.verdict_severity(fr.verdict)).verdict
+        return next(_sided(fr) for fr in vr.fields if fr.verdict == "MISSING")
+
     def _var_payload(vr: model.VariableRow) -> dict:
         return {
             "name": vr.name,
             "var_kind": vr.var_kind,
-            "worst_verdict": next(
-                (_sided(fr) for fr in vr.fields if fr.verdict == vr.worst_verdict),
-                vr.worst_verdict),
+            "worst_verdict": _worst(vr),
             "fields": [
                 {
                     "name": fr.field_name,

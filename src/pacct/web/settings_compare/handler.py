@@ -161,8 +161,8 @@ def build_settings_compare_handler(logger: logging.Logger, sessions,
                 ip=ip, relay_name=found[1].name, expected=expected, groups=groups,
                 dest=self.sdir("online"), logger=logger,
                 accept_mismatch=body.get("accept_mismatch") is True)
-            state.start_reading(self.sess(), self.require_session().lock, reading)
-            threading.Thread(target=reading.run, args=(make_client,), daemon=True,
+            replaced = state.start_reading(self.sess(), self.require_session().lock, reading)
+            threading.Thread(target=reading.run, args=(make_client, replaced), daemon=True,
                              name=f"settings-online-{reading.id}").start()
             logger.info(f"[settings-compare] lendo {found[1].name} em {ip}: "
                         f"{len(groups)} grupo(s)")

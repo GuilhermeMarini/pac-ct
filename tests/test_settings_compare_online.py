@@ -9,6 +9,8 @@ asserted on the calls the relay received.
 
 from __future__ import annotations
 
+import threading
+
 from py61850.errors import TransportError
 from sellib.rdb import relay_meta
 from sellib.selogic.catalog import groups_for_family
@@ -184,6 +186,16 @@ def test_a_file_with_no_setting_in_it_is_bad_not_empty(tmp_path):
     assert (snap["state"], snap["read"]) == ("incomplete", ["L2"])
 
 
+def test_a_file_read_in_part_says_how_many_lines_were_not(tmp_path):
+    """Each line skipped is a setting the table would show as missing from the
+    relay, with nothing to say that it was there."""
+    relay = relay_411l(SET_L2=settings_file(
+        "L2", '"PLT01S","TPB1"', "PLT01R = NA", '"PLT 02S","B"'))
+    rows = _rows(_run(tmp_path, relay, "L1", "L2")[1])
+    assert (rows["L2"]["state"], rows["L2"]["note"]) == ("ok", "2 linhas não reconhecidas")
+    assert rows["L1"]["note"] == ""
+
+
 def test_a_connection_lost_midway_fails_the_whole_reading(tmp_path):
     relay = relay_411l()
     relay.fails["/SETTINGS/SET_L2.TXT"] = TransportError("connection closed by peer")
@@ -269,6 +281,47 @@ def test_cancel_before_the_relay_answers_is_not_undone_by_the_answer(tmp_path):
     assert r.snapshot()["state"] == "cancelled"
     r.run(relay.client)
     assert r.snapshot()["state"] == "cancelled" and relay.opened == []
+
+
+def test_a_reading_waits_for_the_one_it_replaced(tmp_path):
+    """A relay takes few connections at a time: the old one is closed first."""
+    relay, reached, go_on = relay_411l(), threading.Event(), threading.Event()
+    open_at_connect = []
+
+    def hold(path, _done):
+        if not go_on.is_set():
+            reached.set()
+            go_on.wait(5)
+
+    def client(ip, port):
+        open_at_connect.append(relay.connects - relay.closes)
+        return relay.client(ip, port)
+
+    relay.on_chunk = hold
+    old, new = _reading(tmp_path, "L1"), _reading(tmp_path, "L1")
+    first = threading.Thread(target=old.run, args=(client,))
+    first.start()
+    assert reached.wait(5)
+    old.cancel()
+    second = threading.Thread(target=new.run, args=(client,), kwargs={"after": [old]})
+    second.start()
+    second.join(0.2)
+    assert second.is_alive() and open_at_connect == [0]
+    go_on.set()
+    first.join(5)
+    second.join(5)
+    assert open_at_connect == [0, 0]
+    assert new.snapshot()["state"] == "done"
+
+
+def test_a_reading_cancelled_while_it_waits_never_connects(tmp_path):
+    relay, old, new = relay_411l(), _reading(tmp_path, "L1"), _reading(tmp_path, "L1")
+    waiting = threading.Thread(target=new.run, args=(relay.client,), kwargs={"after": [old]})
+    waiting.start()
+    new.cancel()
+    waiting.join(5)
+    assert not waiting.is_alive()
+    assert relay.connects == 0
 
 
 def test_cancel_after_the_end_changes_nothing(tmp_path):
