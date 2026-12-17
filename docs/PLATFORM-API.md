@@ -20,7 +20,7 @@ can read:
 | | |
 |---|---|
 | `docs/PLATFORM-API.md` | this file — the reasoning, the measurements, the oddities |
-| `tests/declared_platform_api.py` | the nine entries as data |
+| `tests/declared_platform_api.py` | the ten entries as data |
 | `tests/test_platform_api.py` | asserts the tree and the declaration agree **in both directions** |
 
 A tool that imports something undeclared fails the suite. A declared module
@@ -361,7 +361,7 @@ platform, not in whichever of them happened to grow it first.
 
 | Test | What fails it |
 |---|---|
-| `test_every_module_a_tool_imports_is_declared` | a tool reaching outside the nine entries |
+| `test_every_module_a_tool_imports_is_declared` | a tool reaching outside the ten entries |
 | `test_every_declared_module_is_imported_by_a_tool` | an entry nothing imports any more |
 | `test_no_tool_imports_another_tool` | one edge between two tool packages |
 | `test_the_extraction_is_not_vacuous` | the glob or the resolver finding nothing |
