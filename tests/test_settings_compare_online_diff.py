@@ -1,0 +1,107 @@
+"""What the Comparador de Ajustes says when one of the sources is the relay.
+
+Two things a relay read over MMS does that a QuickSet file never did to another
+QuickSet file. It respells values it did not change -- `Auto` comes back as
+`AUTO`, and a 751 rewrites `SC02 * 1.00` as `SC02 * 1.0000` -- and it sends
+settings the file leaves out, and the reverse: 164 on a 411L, beside 24 that
+differ. Painted as DIFERENTE and as one lump of FALTANTE, the few changes that
+matter are lost among them.
+"""
+
+from __future__ import annotations
+
+import threading
+
+from pacct.web.settings_compare import state
+from tests.web_harness import fake_rdb
+
+
+def _payload(tmp_path, sides: list[dict[str, bytes]], group: str,
+             model: str = "SEL-411L", online: bool = False) -> dict:
+    """The diff of one relay as each of `sides` has it; with `online`, the last
+    side is the device."""
+    st, lock, refs = state.SettingsCompareState(), threading.Lock(), []
+    for i, files in enumerate(sides):
+        info = fake_rdb(tmp_path / str(i), {"LT1": files}, sha=str(i) * 64,
+                        models={"LT1": model})
+        key = info.sha256[:12]
+        if online and i == len(sides) - 1:
+            key = "online-abc"
+            state.register_online(st, lock, key, info.extract_dir, state.OnlineSource(
+                ip="192.0.2.25", read_at="14:32", model="411L", rid="LT1", matches=True))
+        else:
+            st.rdbs[key] = info
+        refs.append({"rdb_key": key, "relay_name": "LT1"})
+    return state.compute_diff_payload(st, lock, refs, [group])
+
+
+def _variables(payload: dict) -> dict[str, dict]:
+    return {v["name"]: v for g in payload["groups"] for s in g["sections"]
+            for v in s["variables"]}
+
+
+def _p5(value: str) -> dict[str, bytes]:
+    return {"SET_P5.TXT": f'[P5]\r\nNETASPD,"{value}"\r\n'.encode()}
+
+
+def _l1_751(equation: str) -> dict[str, bytes]:
+    return {"set_L1.txt": f'[L1]\r\nMV01,"{equation}"\r\n'.encode()}
+
+
+# -- the same value, spelled differently ---------------------------------------
+
+def test_a_difference_only_in_letter_case_is_equivalent(tmp_path):
+    row = _variables(_payload(tmp_path, [_p5("Auto"), _p5("AUTO")], "P5"))["NETASPD"]
+    assert row["worst_verdict"] == "EQUIVALENT"
+    assert row["fields"][0]["note"] == "só muda maiúscula/minúscula"
+
+
+def test_a_third_relay_that_really_differs_wins_over_letter_case(tmp_path):
+    sides = [_p5("Auto"), _p5("AUTO"), _p5("100M")]
+    assert _variables(_payload(tmp_path, sides, "P5"))["NETASPD"]["worst_verdict"] == "DIFFERENT"
+
+
+def test_numbers_with_other_decimals_in_an_equation_are_equivalent(tmp_path):
+    sides = [_l1_751("SC02 * 1.00 + SC03 * 65000.00 # TEMPO"),
+             _l1_751("SC02 * 1.0000 + SC03 * 65000.0000 # TEMPO")]
+    row = _variables(_payload(tmp_path, sides, "L1", "SEL-751"))["MV01"]
+    assert row["worst_verdict"] == "EQUIVALENT"
+    assert row["fields"][0]["note"] == "mesmos números, com outras casas decimais"
+
+
+def test_an_equation_with_another_number_is_still_different(tmp_path):
+    sides = [_l1_751("SC02 * 1.00"), _l1_751("SC02 * 1.0100")]
+    row = _variables(_payload(tmp_path, sides, "L1", "SEL-751"))["MV01"]
+    assert row["worst_verdict"] == "DIFFERENT"
+
+
+def test_an_ip_address_is_not_taken_for_a_number_with_decimals(tmp_path):
+    """`10.50` and `10.5` inside an address are two different machines."""
+    row = _variables(_payload(tmp_path, [_p5("192.0.10.50"), _p5("192.0.10.5")], "P5"))
+    assert row["NETASPD"]["worst_verdict"] == "DIFFERENT"
+
+
+# -- one side only -------------------------------------------------------------
+
+_S1_FILE = {"SET_S1.TXT": b'[S1]\r\nCTRW,"240"\r\n87TAPCC,"5.00"\r\n'}
+_S1_RELAY = {"SET_S1.TXT": b'[S1]\r\n"CTRW",240\r\n"LL",100.00\r\n'}
+
+
+def test_a_setting_on_one_side_says_which_side_when_one_source_is_online(tmp_path):
+    rows = _variables(_payload(tmp_path, [_S1_FILE, _S1_RELAY], "S1", online=True))
+    assert {n: r["worst_verdict"] for n, r in rows.items()} == {
+        "CTRW": "EQUAL", "87TAPCC": "ONLY_FILE", "LL": "ONLY_ONLINE"}
+    assert {n: r["fields"][0]["verdict"] for n, r in rows.items()} == {
+        "CTRW": "EQUAL", "87TAPCC": "ONLY_FILE", "LL": "ONLY_ONLINE"}
+
+
+def test_between_files_a_one_sided_setting_is_still_missing(tmp_path):
+    rows = _variables(_payload(tmp_path, [_S1_FILE, _S1_RELAY], "S1"))
+    assert rows["LL"]["worst_verdict"] == "MISSING"
+
+
+def test_the_online_column_carries_where_and_when_it_was_read(tmp_path):
+    relays = _payload(tmp_path, [_S1_FILE, _S1_RELAY], "S1", online=True)["relays"]
+    assert relays[0]["online"] is None
+    assert relays[1]["online"] == {"ip": "192.0.2.25", "read_at": "14:32",
+                                   "model": "411L", "rid": "LT1", "matches": True}

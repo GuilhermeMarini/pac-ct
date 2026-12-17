@@ -1,0 +1,2 @@
+[console_scripts]
+pac-ct = pacct.web.dashboard:main

@@ -5,9 +5,10 @@ IN102` and `PSV01:=IN102*IN101` are the same setting written twice, and
 `sellib.selogic.compare` is what says so. What this module adds on top is the
 part that only makes sense with more than two relays in hand: the union of the
 variables the N relays declare, one row per field with the worst verdict
-across the cells, and the two downgrades that keep a real diff from shouting
-(`DISPLACED` for a bit recorded in another slot, `VB_DIFF` for a Virtual Bit
-renumbering).
+across the cells, and the downgrades that keep a real diff from being lost
+among the rest (`DISPLACED` for a bit recorded in another slot, `VB_DIFF` for a
+Virtual Bit renumbering, `EQUIVALENT` for a value that is only spelled another
+way).
 
 Imports nothing from `pacct.web`, and nothing from `state.py` either: it takes
 normalised `RelayModel`s and gives back rows. Which RDBs a visitor has open,
@@ -97,6 +98,36 @@ def _is_vb_only_diff(a: str, b: str) -> bool:
     if norm_a != norm_b:
         return False
     return bool(_VB_TOKEN_RE.search(a) or _VB_TOKEN_RE.search(b))
+
+
+# A number with decimals standing on its own. The lookarounds keep out what only
+# looks like one: the octets of an IP address, the digits of a name.
+_DECIMAL_RE = re.compile(r'(?<![\w.])(\d+)\.(\d+)(?![\w.])')
+
+
+def _plain_numbers(text: str) -> str:
+    """`SC02 * 1.0000` -> `SC02 * 1`, with the spacing evened out."""
+    def short(m: re.Match[str]) -> str:
+        decimals = m.group(2).rstrip('0')
+        return m.group(1) + (f".{decimals}" if decimals else "")
+    return _DECIMAL_RE.sub(short, " ".join(text.split()))
+
+
+def _respelled(texts: list[str], kind: CmpKind) -> str | None:
+    """The note when the texts are one value spelled in different ways, or None.
+
+    A relay read online hands back values it did not change in its own
+    spelling: `Auto` as `AUTO`, and a 751 every equation with four decimals,
+    which was 20 of the 26 settings that came out DIFFERENT between one and its
+    RDB. It is decided here and not in `sellib`, whose `compare_enum` keeps `Y`
+    and `y` apart on purpose: there the question is whether two values are the
+    same text, here it is whether someone has to look at the row.
+    """
+    if kind in ("enum", "string") and len({t.strip().casefold() for t in texts}) == 1:
+        return "só muda maiúscula/minúscula"
+    if kind in ("logic", "string") and len({_plain_numbers(t) for t in texts}) == 1:
+        return "mesmos números, com outras casas decimais"
+    return None
 
 
 # -----------------------------------------------------------------------------
@@ -208,6 +239,7 @@ def _compute_field_row(
     Downgrades applied here:
       - `slot` field with a diff -> DISPLACED (bit recorded at another spot)
       - diff only in VB### tokens -> VB_DIFF (Virtual Bits renumbering)
+      - diff only in letter case or in trailing zeros -> EQUIVALENT
     """
     presents = [c for c in cells if c.present]
     if len(presents) < len(cells):
@@ -244,6 +276,10 @@ def _compute_field_row(
         worst = "DISPLACED"
     elif worst == "DIFFERENT" and saw_real_diff and all_diffs_vb_only:
         worst = "VB_DIFF"
+    elif worst == "DIFFERENT":
+        respelled = _respelled([c.body or c.value for c in presents], kind)
+        if respelled is not None:
+            worst, note = "EQUIVALENT", respelled
 
     return FieldRow(
         field_name=field_name, kind=kind, cells=cells,
