@@ -40,7 +40,7 @@ from typing import Any
 
 from py61850.errors import MmsError
 from sellib.rdb import relay_meta
-from sellib.selogic.catalog import Group, family_from_relaytype
+from sellib.selogic.catalog import Family, Group, family_from_relaytype
 from sellib.settings import parse_settings_file
 
 from pacct.web import mms_files
@@ -50,7 +50,7 @@ SETTINGS_DIR = "/SETTINGS/"
 
 # Where each family keeps the name the engineer gave the relay. The 24xx call
 # it DID; the rest is the settings file every one of them has.
-ID_SETTING = {
+ID_SETTING: dict[Family, tuple[str, str]] = {
     "4xx": ("SET_G1.TXT", "RID"),
     "3xx": ("SET_1.TXT", "RID"),
     "7xx": ("set_1.txt", "RID"),
@@ -80,7 +80,7 @@ _ERRORS = {
 class Identity:
     """What says which relay this is, in a file and in the device alike."""
     model: str          # "411L"; "" when nothing said it
-    family: str | None
+    family: Family | None
     rid: str
 
 

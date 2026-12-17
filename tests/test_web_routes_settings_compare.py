@@ -1,4 +1,4 @@
-"""The Comparador de Ajustes' five routes.
+"""The Comparador de Ajustes' routes over files (`/online/` has a file of its own).
 
 The comparator puts up to 7 relays of ONE family side by side and compares
 with SELOGIC equivalence rather than a text diff. What is driven here is the

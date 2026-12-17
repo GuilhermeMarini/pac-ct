@@ -25,6 +25,7 @@ from sellib.selogic.catalog import (
 from sellib.selogic.model import RelayModel, normalize_relay
 
 from pacct.web.settings_compare import model
+from pacct.web.settings_compare.online import Reading
 
 
 @dataclass(frozen=True)
@@ -44,6 +45,11 @@ class SettingsCompareState:
     # The relays read online, under the same keys as `rdbs`: each one is an
     # entry there as well, which is what lets `/diff` take it for a file.
     online: dict[str, OnlineSource] = field(default_factory=dict)
+    # Every relay reading this visitor started, by its id.
+    readings: dict[str, Reading] = field(default_factory=dict)
+    # IED -> addresses of each SCD of the project, by sha256: what is asked of
+    # it never changes, and parsing a real one takes about a second.
+    scd_ips: dict[str, dict[str, tuple[str, ...]]] = field(default_factory=dict)
     # Cache of the normalised RelayModel by (rdb_sha, relay_name).
     relay_cache: dict[tuple[str, str], RelayModel] = field(default_factory=dict)
 
@@ -54,13 +60,13 @@ class SettingsCompareState:
 # -----------------------------------------------------------------------------
 
 @dataclass(frozen=True)
-class _SettingsRelay:
+class SettingsRelay:
     name: str
     model: str | None
     ip: str | None
 
 
-def _relays_of(info: RdbInfo) -> list[_SettingsRelay]:
+def _relays_of(info: RdbInfo) -> list[SettingsRelay]:
     """Every relay of the extraction, with or without a `.gle`.
 
     Walks `Relays/` instead of reading `info.relays` on the same grounds as
@@ -82,8 +88,21 @@ def _relays_of(info: RdbInfo) -> list[_SettingsRelay]:
     for d in sorted(relays_dir.iterdir(), key=lambda p: p.name):
         if d.is_dir():
             model, ip = relay_meta(info.extract_dir, d.name)
-            out.append(_SettingsRelay(name=d.name, model=model, ip=ip))
+            out.append(SettingsRelay(name=d.name, model=model, ip=ip))
     return out
+
+
+def file_relay(st: SettingsCompareState, lock, rdb_key: object,
+               relay_name: object) -> tuple[RdbInfo, SettingsRelay] | None:
+    """One relay of one of the project's FILES, or None. A relay read online is
+    a source of the diff and not a file, so it is not found here."""
+    with lock:
+        info = (st.rdbs.get(rdb_key) if isinstance(rdb_key, str)
+                and rdb_key not in st.online else None)
+    if info is None:
+        return None
+    relay = next((r for r in _relays_of(info) if r.name == relay_name), None)
+    return (info, relay) if relay is not None else None
 
 
 def _get_or_normalize_relay(
@@ -134,6 +153,37 @@ def register_online(st: SettingsCompareState, lock, key: str,
     with lock:
         st.rdbs[key] = info
         st.online[key] = source
+
+
+def start_reading(st: SettingsCompareState, lock, reading: Reading) -> None:
+    """Make `reading` the one that is running. A relay takes few connections at
+    a time, and whoever starts again is no longer looking at the last one."""
+    with lock:
+        running = list(st.readings.values())
+        st.readings[reading.id] = reading
+    for other in running:
+        other.cancel()
+
+
+def reading_status(st: SettingsCompareState, lock, reading: Reading) -> dict:
+    """The reading's snapshot and, once there is something to compare, the key
+    `/diff` knows it by.
+
+    It becomes a source here, when its end is first reported, and not on the
+    reading's own thread: a poll landing between the last file and the
+    registration would be told "done" about a key that does not exist yet.
+    """
+    snap = reading.snapshot()
+    key = None
+    if snap["state"] in ("done", "incomplete"):
+        key = f"online-{reading.id}"
+        with lock:
+            known = key in st.online
+        if not known:
+            register_online(st, lock, key, reading.extract_dir, OnlineSource(
+                ip=snap["ip"], read_at=snap["read_at"], model=snap["found"]["model"],
+                rid=snap["found"]["rid"], matches=snap["matches"]))
+    return {**snap, "key": key}
 
 
 def rdb_summary(rdb_key: str, info: RdbInfo, kind: str = "rdb") -> dict:

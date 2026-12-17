@@ -4,24 +4,34 @@ Absolute routes, like every other tool: `mount.py`'s single dispatcher strips
 the `/settings-compare` prefix before delegating, and the shim rewrites the
 client's `fetch` calls.
 
-Five routes and no export: the tool answers questions about RDBs that are
-already in the project library and writes no file of its own. The comparison
-lives in `model.py` and the per-visitor state in `state.py`; what is left here
-is reading the chosen files out of the library, reporting progress, and
-turning a dict into JSON.
+Nine routes and no export: the tool answers questions about RDBs that are
+already in the project library and adds no file to it. Four of them, under
+`/online/`, put a relay read over MMS in the place of a second file; what they
+read stays in the session's own folder and goes away with it. The comparison
+lives in `model.py`, the per-visitor state in `state.py`, the reading in
+`online.py` and the address it is offered in `target.py`; what is left here is
+reading the chosen files out of the library, reporting progress, and turning a
+dict into JSON.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
-from urllib.parse import urlparse
+import threading
+from collections.abc import Iterator
+from dataclasses import asdict
+from urllib.parse import parse_qs, urlparse
 
+from py61850.scl import SclDocument
 from sellib.rdb import short_sha as _short_sha
+from sellib.selogic.catalog import groups_for_family
 
 from pacct import library as filelib
+from pacct.web import mms_files
 from pacct.web.session import SessionHandler
-from pacct.web.settings_compare import load_template, state
+from pacct.web.settings_compare import load_template, online, state, target
 
 INDEX_HTML = load_template("index.html")
 
@@ -36,8 +46,10 @@ SOURCE_KINDS = f"{filelib.KIND_RDB},{filelib.KIND_GRX}"
 # The numbered navigation is the same on the nine screens -- lives in theme.py.
 
 
-def build_settings_compare_handler(logger: logging.Logger, sessions) -> type:
-    """Return the Settings Compare handler class.
+def build_settings_compare_handler(logger: logging.Logger, sessions,
+                                   make_client=mms_files.default_client) -> type:
+    """Return the Settings Compare handler class. `make_client(ip, port)` opens
+    the connection a relay is read through, and is there for the tests.
 
     Opens no server: serving is done by the single dispatcher of
     `pacct.web.mount`, which mounts this handler at `/settings-compare/`.
@@ -85,8 +97,92 @@ def build_settings_compare_handler(logger: logging.Logger, sessions) -> type:
                     with self.require_session().lock:
                         st.rdbs[_short_sha(entry.rdb.sha256)] = entry.rdb
 
+        # -- a relay read online --------------------------------------------
+
+        def _file_relay(self, body: dict):
+            """The relay of the file `{rdb_key, relay_name}` names, or None."""
+            key = body.get("rdb_key")
+            if isinstance(key, str):
+                self._ensure_rdbs({key})
+            return state.file_relay(self.sess(), self.require_session().lock,
+                                    key, body.get("relay_name"))
+
+        def _scd_addresses(self) -> Iterator[dict[str, tuple[str, ...]]]:
+            """The addresses in each SCD of the project, newest first, each
+            parsed when it is reached and only once."""
+            st = self.sess()
+            lock = self.require_session().lock
+            lib = filelib.library_for(sessions, self.require_session())
+            with lock:
+                entries = lib.list(filelib.KIND_SCD)
+            for entry in reversed(entries):
+                with lock:
+                    known = st.scd_ips.get(entry.sha256)
+                if known is None:
+                    try:
+                        known = target.scd_addresses(SclDocument.load(entry.scd_path))
+                    except Exception as e:
+                        logger.warning(f"[settings-compare] SCD {entry.display_name} "
+                                       f"não pôde ser lido: {e}")
+                        known = {}
+                    with lock:
+                        st.scd_ips[entry.sha256] = known
+                yield known
+
+        def _online_target(self, body: dict) -> None:
+            found = self._file_relay(body)
+            if found is None:
+                self._send_json(400, {"error": "IED não encontrado"})
+                return
+            info, relay = found
+            self._send_json(200, asdict(target.choose(
+                relay.name, relay.ip or "", self._scd_addresses(),
+                target.emmsfs_of(info.extract_dir / "Relays" / relay.name))))
+
+        def _online_start(self, body: dict) -> None:
+            found = self._file_relay(body)
+            expected = (online.identity_of(found[0].extract_dir, found[1].name)
+                        if found is not None else None)
+            if found is None or expected is None or expected.family is None:
+                self._send_json(400, {"error": "IED não encontrado"})
+                return
+            try:
+                ip = str(ipaddress.IPv4Address(str(body.get("ip")).strip()))
+            except ValueError:
+                self._send_json(400, {"error": "IP inválido"})
+                return
+            keys = body.get("groups")
+            groups = [g for g in groups_for_family(expected.family)
+                      if isinstance(keys, list) and g.key in keys]
+            if not groups:
+                self._send_json(400, {"error": "Escolha pelo menos um grupo"})
+                return
+            reading = online.Reading(
+                ip=ip, relay_name=found[1].name, expected=expected, groups=groups,
+                dest=self.sdir("online"), logger=logger,
+                accept_mismatch=body.get("accept_mismatch") is True)
+            state.start_reading(self.sess(), self.require_session().lock, reading)
+            threading.Thread(target=reading.run, args=(make_client,), daemon=True,
+                             name=f"settings-online-{reading.id}").start()
+            logger.info(f"[settings-compare] lendo {found[1].name} em {ip}: "
+                        f"{len(groups)} grupo(s)")
+            self._send_json(202, {"id": reading.id})
+
+        def _online_status(self, reading_id: object, cancel: bool = False) -> None:
+            st, lock = self.sess(), self.require_session().lock
+            with lock:
+                reading = (st.readings.get(reading_id)
+                           if isinstance(reading_id, str) else None)
+            if reading is None:
+                self._send_json(404, {"error": "Leitura não encontrada"})
+                return
+            if cancel:
+                reading.cancel()
+            self._send_json(200, state.reading_status(st, lock, reading))
+
         def do_GET(self):
-            path = urlparse(self.path).path
+            url = urlparse(self.path)
+            path = url.path
             if path in ("/", "/index.html"):
                 self._send(200, INDEX_HTML, "text/html; charset=utf-8")
                 return
@@ -120,10 +216,23 @@ def build_settings_compare_handler(logger: logging.Logger, sessions) -> type:
                 rdbs.reverse()
                 self._send_json(200, {"rdbs": rdbs})
                 return
+            if path == "/online/status":
+                self._online_status(parse_qs(url.query).get("id", [""])[0])
+                return
             self._send(404, "not found", "text/plain")
 
         def do_POST(self):
             path = urlparse(self.path).path
+
+            if path == "/online/target":
+                self._online_target(self._read_json_body())
+                return
+            if path == "/online/start":
+                self._online_start(self._read_json_body())
+                return
+            if path == "/online/cancel":
+                self._online_status(self._read_json_body().get("id"), cancel=True)
+                return
 
             if path == "/groups":
                 body = self._read_json()

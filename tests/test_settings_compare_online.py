@@ -140,7 +140,7 @@ def test_the_identity_in_the_file_is_read_by_the_same_rule(tmp_path):
         "LT1": {"SET_G1.TXT": b'[G1]\r\nRID,"LT1_UPC1"\r\n'},
         "TR1": {"set_1.txt": b'[1]\r\nDID,"TR01-2414"\r\n'},
         "RTAC": {},
-    }, models={"LT1": "SEL-411L", "TR1": "SEL-2414", "RTAC": "SEL-3530"})
+    }, models={"LT1": "SEL-411L", "TR1": "SEL-2414", "RTAC": "SEL-2032"})
     assert online.identity_of(info.extract_dir, "LT1") == online.Identity("411L", "4xx", "LT1_UPC1")
     assert online.identity_of(info.extract_dir, "TR1") == online.Identity("2414", "2414", "TR01-2414")
     assert online.identity_of(info.extract_dir, "RTAC").rid == ""
