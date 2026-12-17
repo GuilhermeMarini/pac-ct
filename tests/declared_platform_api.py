@@ -85,7 +85,7 @@ TOOLS: tuple[str, ...] = (
 )
 
 
-#: Nine entries, covering the ten distinct module spellings measured in the
+#: Ten entries, covering the eleven distinct module spellings measured in the
 #: tree -- `pacct.library` is a package entry and covers `pacct.library.model`
 #: as well as the bare `from pacct import library`.
 PLATFORM: tuple[PlatformModule, ...] = (
@@ -116,6 +116,10 @@ PLATFORM: tuple[PlatformModule, ...] = (
     PlatformModule(
         "pacct.web.xlsx_names", "module",
         "`sanitize_sheet_name`, shared by the two tools that write spreadsheets. The narrowest module here: one function, two callers, and both alias it to `_sanitize_sheet_name` on import.",
+    ),
+    PlatformModule(
+        "pacct.web.mms_files", "module",
+        "Reading a relay's files over MMS: the client, the port, and which of the few ways a relay refuses this is. `glv` (the SER panel) and `settings_compare` (the relay read online); each words the refusal for its own screen.",
     ),
     PlatformModule(
         "pacct.web.progress", "module",

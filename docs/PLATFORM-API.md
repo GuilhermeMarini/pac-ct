@@ -105,7 +105,10 @@ the reason in [Two modules that left](#two-modules-that-left).
 **None of these numbers is guarded by a test**, and they are not meant to be.
 They are dated, and re-deriving them is one AST walk.
 
-## The nine entries
+`pacct.web.mms_files` came after that measurement, on 2026-12-17, and is the
+tenth entry; it has no row above because the table is dated.
+
+## The ten entries
 
 ### `pacct.paths` — 17 statements, 8 tools
 
@@ -208,6 +211,16 @@ it to `_sanitize_sheet_name` on import. It is platform for the ordinary reason
 — Excel's worksheet-name rules are not `gle_exporter`'s opinion — and it is
 the cleanest example in the tree of a module that exists only because a second
 caller appeared.
+
+### `pacct.web.mms_files` — 2 tools
+
+Reading a relay's files over MMS: `default_client`, the port and the timeout,
+and the questions a refusal raises (`failure_kind`, `is_missing`,
+`services_off`). It exists because a second caller appeared, like `xlsx_names`:
+the GLV's SER panel had all of it, and the Comparador de Ajustes reads settings
+files off the same service and is refused in the same ways. It names the failure
+and words nothing, because the two screens are read by someone trying to do
+different things.
 
 ### `pacct.web.progress` — 1 statement, 1 tool
 
