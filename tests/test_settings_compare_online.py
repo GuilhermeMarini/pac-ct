@@ -203,6 +203,7 @@ def test_services_off_names_the_setting(tmp_path):
     relay.serves_files = False
     _, snap = _run(tmp_path, relay, "L1")
     assert (snap["state"], snap["error"]["kind"]) == ("failed", "services")
+    assert snap["stage"] == "identify"    # it did connect
     assert "EMMSFS" in snap["error"]["text"]
 
 
@@ -211,6 +212,7 @@ def test_a_relay_without_settings_files_says_so(tmp_path):
     relay = FakeFileRelay({"/CFG.XML": b"<x/>", "/SET_61850.CID": b"<SCL/>"})
     _, snap = _run(tmp_path, relay, "L1")
     assert (snap["state"], snap["error"]["kind"]) == ("failed", "no_settings")
+    assert snap["stage"] == "identify"
     assert snap["error"]["title"] == "Este relé não entrega os ajustes por MMS"
 
 

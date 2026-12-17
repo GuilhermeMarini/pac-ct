@@ -93,11 +93,14 @@ def test_a_setting_on_one_side_says_which_side_when_one_source_is_online(tmp_pat
         "CTRW": "EQUAL", "87TAPCC": "ONLY_FILE", "LL": "ONLY_ONLINE"}
     assert {n: r["fields"][0]["verdict"] for n, r in rows.items()} == {
         "CTRW": "EQUAL", "87TAPCC": "ONLY_FILE", "LL": "ONLY_ONLINE"}
+    # "presente em 1 de 2 reles" beside it would say the same thing twice.
+    assert {r["fields"][0]["note"] for r in rows.values()} == {None}
 
 
 def test_between_files_a_one_sided_setting_is_still_missing(tmp_path):
     rows = _variables(_payload(tmp_path, [_S1_FILE, _S1_RELAY], "S1"))
     assert rows["LL"]["worst_verdict"] == "MISSING"
+    assert rows["LL"]["fields"][0]["note"] == "presente em 1 de 2 reles"
 
 
 def test_the_online_column_carries_where_and_when_it_was_read(tmp_path):

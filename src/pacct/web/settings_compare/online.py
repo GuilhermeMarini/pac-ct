@@ -194,6 +194,8 @@ class Reading:
             self._check()
             client = make_client(self.ip, mms_files.MMS_PORT)
             client.connect()
+            with self._lock:
+                self._stage = "identify"
             self._read(client)
         except _Cancelled:
             self._finish("cancelled")
@@ -217,8 +219,6 @@ class Reading:
     def _read(self, client) -> None:
         cfg = self._get_if_there(client, CFG_PATH)
         self._list(client)
-        with self._lock:
-            self._stage = "identify"
         self._identify(client, cfg)
         with self._lock:
             self._stage = "files"

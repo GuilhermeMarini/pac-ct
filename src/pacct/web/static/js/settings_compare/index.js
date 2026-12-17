@@ -23,21 +23,42 @@
     filterText: '',
     visibleVerdicts: new Set([
       'EQUAL', 'EQUAL_LOGIC_DIFF_COMMENT', 'DISPLACED', 'VB_DIFF',
-      'EQUIVALENT', 'DIFFERENT', 'MISSING',
+      'EQUIVALENT', 'DIFFERENT', 'MISSING', 'ONLY_FILE', 'ONLY_ONLINE',
     ]),
     relayOrder: [],   // ordem das colunas (drag-and-drop nos headers)
   };
 
   // ----- stepper -----------------------------------------------------------
+  // Um rele marcado = o arquivo contra o rele online; dois ou mais = arquivo
+  // contra arquivo, como sempre foi. A quantidade e' a escolha, entao nao ha
+  // um "modo" guardado em lugar nenhum.
+  const FILE_STEPS = [['1', 'Arquivos e relés'], ['2', 'Grupos'], ['3', 'Diff']];
+  const ONLINE_STEPS = [['1', 'Arquivos e relés'], ['2', 'Grupos'],
+    ['read', 'Leitura do relé'], ['3', 'Diff']];
+  const isOnline = () => S.selectedRelays.length === 1;
+  const keyOf = (r) => `${r.rdb_key}|${r.name}`;
+  function marked() {
+    const s = S.selectedRelays[0];
+    return s && S.relays.find((r) => r.rdb_key === s.rdb_key && r.name === s.relay_name);
+  }
+
   function setStep(n) {
-    document.querySelectorAll('.stepper .step').forEach((el) => {
-      const k = +el.dataset.step;
-      el.classList.toggle('active', k === n);
-      el.classList.toggle('done', k < n);
-    });
+    const step = String(n);
+    const moved = step !== S.step;
+    S.step = step;
+    const steps = isOnline() ? ONLINE_STEPS : FILE_STEPS;
+    const at = steps.findIndex(([k]) => k === step);
+    $('stepper').innerHTML = steps.map(([, label], i) =>
+      `<div class="step${i === at ? ' active' : ''}${i < at ? ' done' : ''}">${i + 1}. ${label}</div>`).join('');
     document.querySelectorAll('.view').forEach((el) => {
-      el.classList.toggle('active', el.id === ('view-' + n));
+      el.classList.toggle('active', el.id === ('view-' + step));
     });
+    const r = isOnline() && marked();
+    $('ctx').innerHTML = step === '1' || !r ? ''
+      : `<b>${escapeHtml(r.name)}</b><span class="x">em ${escapeHtml(r.rdb_filename)}</span>`
+        + `<span class="x">&times;</span> relé online em <b>${escapeHtml(T.ip)}</b>`;
+    $('reread').hidden = !isOnline();
+    if (moved) $('stepper').scrollIntoView({ block: 'nearest' });
   }
 
   // ----- back button -------------------------------------------------------
@@ -129,6 +150,7 @@
       const disabled = !r.is_relay;
       const row = document.createElement('label');
       row.className = 'relay-row';
+      row.dataset.key = keyOf(r);
       if (isSelected) row.classList.add('selected');
       if (disabled) row.classList.add('disabled');
       const badge = r.family
@@ -158,17 +180,125 @@
           S.targetFamily = r.family;
         }
         setStatus('');
+        // Marcar um rele esconde os de outra familia e encolhe a lista: a
+        // linha clicada fica onde estava em vez de sumir debaixo da barra.
+        const y = row.getBoundingClientRect().top;
         renderRelayList();
+        const now = [...el.children].find((x) => x.dataset.key === keyOf(r));
+        if (now) window.scrollBy(0, now.getBoundingClientRect().top - y);
       });
       el.appendChild(row);
     }
     updateContinueButton();
   }
 
-  function updateContinueButton() {
-    const btn = $('to-step-2');
-    btn.disabled = S.selectedRelays.length < 2;
+  // ----- step 1: a barra, e o IP do rele online ----------------------------
+  // `info` e' a resposta de /online/target: de onde sai o IP e' regra do
+  // servidor (o do arquivo, o do SCD do projeto ou nenhum), inclusive qual e'
+  // o IP de fabrica. Enquanto ela nao chega o campo fica vazio -- mostrar o do
+  // arquivo antes seria piscar 192.168.1.2 em mais da metade dos reles.
+  const IPV4 = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+  const T = { key: null, ip: '', typed: false, info: null };
+
+  async function postJson(url, body) {
+    try {
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = await resp.json().catch(() => ({}));
+      return { ok: resp.ok, data, error: data.error || `HTTP ${resp.status}` };
+    } catch (e) {
+      return { ok: false, data: {}, error: String(e) };
+    }
   }
+
+  function updateContinueButton() {
+    const n = S.selectedRelays.length;
+    const r = marked();
+    $('cmp-bar').classList.toggle('online', n === 1);
+    $('bar-ip').hidden = $('online-ip').hidden = n !== 1;
+    if (n === 1 && r) {
+      $('bar-ttl').innerHTML = `Comparar <span class="rn">${escapeHtml(r.name)}</span> com o relé online`;
+      if (T.key !== keyOf(r)) askTarget(r);
+      else paintTarget();
+    } else {
+      T.key = null;
+      $('bar-ttl').textContent = n ? `Comparar os arquivos de ${n} relés` : 'Marque os relés a comparar';
+      hint('', n ? 'Para comparar com o relé online, deixe só um marcado.'
+        : '1 relé: compara com o relé online. 2 a 7 da mesma família: compara os arquivos.');
+      $('to-step-2').disabled = n < 2;
+    }
+    if (S.step === '1') setStep(1);
+  }
+
+  async function askTarget(r) {
+    const key = keyOf(r);
+    Object.assign(T, { key, ip: '', typed: false, info: null });
+    $('online-ip').value = '';
+    paintTarget();
+    const resp = await postJson('/online/target', { rdb_key: r.rdb_key, relay_name: r.name });
+    if (T.key !== key) return;              // outro rele foi marcado enquanto isso
+    T.info = resp.ok ? resp.data
+      : { ip: '', source: '', options: [], file_ip: '', emmsfs: '' };
+    if (!T.typed) setIp(T.info.ip);         // nunca por cima do que foi digitado
+    else paintTarget();
+  }
+
+  function setIp(ip) { T.ip = ip; $('online-ip').value = ip; paintTarget(); }
+
+  // `parts`: texto, ou {ip} para um botao que poe aquele IP no campo.
+  function hint(kind, ...parts) {
+    const el = $('bar-hint');
+    el.className = 'hint' + (kind ? ' ' + kind : '');
+    el.replaceChildren(...parts.map((p) => {
+      if (typeof p === 'string') return document.createTextNode(p);
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = `Usar ${p.ip}`;
+      b.addEventListener('click', () => setIp(p.ip));
+      return b;
+    }));
+  }
+
+  function paintTarget() {
+    const { ip, info } = T;
+    const valid = IPV4.test(ip);
+    const bad = ip !== '' && !valid;
+    $('online-ip').classList.toggle('bad', bad);
+    $('to-step-2').disabled = !valid;
+    const offers = info ? [info.ip, ...info.options].filter((x, i, all) => x && x !== ip && all.indexOf(x) === i) : [];
+    const buttons = offers.flatMap((x) => [' ', { ip: x }]);
+    const fromScd = info && info.source === 'scd' && (ip === info.ip || info.options.includes(ip));
+    const { model } = marked() || {};
+    const emmsfs = info && info.emmsfs === 'N' && !bad ? ' No arquivo, EMMSFS = N.' : '';
+    let kind = ''; let text; let use = buttons;
+    if (bad) { kind = 'err'; text = 'IP incompleto ou inválido.'; }
+    else if (!info && !ip) text = 'Procurando o IP no arquivo e no SCD do projeto…';
+    else if (!ip && info.ip) { kind = 'warn'; text = 'Digite o IP do relé.'; }
+    else if (!ip && info.file_ip) {
+      kind = 'warn';
+      text = `O arquivo traz o IP de fábrica (${info.file_ip}). Digite o do relé, ou ponha o SCD no projeto.`;
+    } else if (!ip) { kind = 'warn'; text = 'O comparador não achou o IP deste relé no projeto. Digite-o.'; }
+    else if (/^311C/i.test(model || '')) { kind = 'warn'; text = 'O SEL-311C não entrega os ajustes por MMS.'; use = []; }
+    else if (fromScd) {
+      text = 'IP do SCD do projeto. ' + (info.file_ip ? `O arquivo traz o de fábrica (${info.file_ip}).` : 'O arquivo não traz nenhum.');
+    } else if (offers.length) text = info.source === 'scd' ? 'O SCD do projeto traz outro IP.' : 'O arquivo traz outro IP.';
+    else text = info && info.source === 'arquivo' && ip === info.ip
+      ? 'IP preenchido com o do arquivo. Para comparar arquivos, marque outro relé.'
+      : 'Para comparar arquivos, marque outro relé.';
+    hint(kind || (emmsfs && 'warn'), text + emmsfs, ...use);
+  }
+
+  $('online-ip').addEventListener('input', (ev) => {
+    T.ip = ev.target.value.trim();
+    T.typed = true;
+    paintTarget();
+  });
+  $('online-ip').addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' && !$('to-step-2').disabled) $('to-step-2').click();
+  });
 
   function updateRelayCount(visible, hidden) {
     const el = $('relay-count');
@@ -236,17 +366,19 @@
         <span class="glabel">${escapeHtml(g.label)}</span>
         ${partial}
       `;
-      card.title = `${g.file} - presente em ${g.present_count}/${g.total} relés`;
+      card.title = isOnline() ? g.file : `${g.file} - presente em ${g.present_count}/${g.total} relés`;
       card.addEventListener('click', () => {
         if (disabled) return;
         if (S.selectedGroups.has(g.key)) S.selectedGroups.delete(g.key);
         else S.selectedGroups.add(g.key);
         renderGroupGrid();
-        $('to-step-3').disabled = S.selectedGroups.size === 0;
       });
       el.appendChild(card);
     }
-    $('to-step-3').disabled = S.selectedGroups.size === 0;
+    const n = S.selectedGroups.size;
+    $('to-step-3').disabled = n === 0;
+    $('to-step-3').innerHTML = isOnline()
+      ? `Ler ${n || ''} arquivo${n === 1 ? '' : 's'} do relé e comparar &rarr;` : 'Comparar &rarr;';
   }
 
   $('group-all').addEventListener('click', () => {
@@ -262,25 +394,197 @@
   $('back-to-1').addEventListener('click', () => setStep(1));
 
   $('to-step-3').addEventListener('click', async () => {
+    if (isOnline()) { startRead(); return; }
     setStatus('Computando diff...');
-    const groups = [...S.selectedGroups];
-    const resp = await SelProgress.post('/diff',
-      { relays: S.selectedRelays, groups },
+    const error = await runDiff(S.selectedRelays, [...S.selectedGroups]);
+    if (error) setStatus(`Falha: ${error}`, 'err');
+  });
+
+  // Computa e mostra o diff. Devolve a mensagem de erro, ou '' se mostrou.
+  // `note` fica acima da tabela: o que dela o usuario precisa saber.
+  async function runDiff(relays, groups, note = '', stillWanted = () => true) {
+    const resp = await SelProgress.post('/diff', { relays, groups },
       { label: 'Computando diff...', doneLabel: 'Diff pronto.' });
-    if (!resp.ok) {
-      setStatus(`Falha: ${(resp.data && resp.data.error) || resp.status}`, 'err');
-      return;
-    }
+    if (!stillWanted()) return '';
+    if (!resp.ok) return (resp.data && resp.data.error) || String(resp.status);
+    if (resp.data.error) return resp.data.error;
     S.diff = resp.data;
-    if (S.diff.error) { setStatus(S.diff.error, 'err'); return; }
-    setStatus('');
+    setStatus(note);
     S.activeTab = (S.diff.groups[0] || {}).key || null;
     S.relayOrder = S.diff.relays.map(r => r.key);
     // setStep antes de renderizar: freezeColumns/fitDiffHeight medem o layout,
     // e a view escondida mede zero.
     setStep(3);
     renderTabs(); renderVerdictFilters(); renderDiffContent();
+    return '';
+  }
+
+  // ----- leitura do rele online ---------------------------------------------
+  // `seq` e' a vez: tudo que volta de um await confere se ainda e' a dele, e
+  // sair da tela passa a vez. A leitura mora no servidor; aqui so' se desenha o
+  // que /online/status responde.
+  const POLL_MS = 400;
+  const POLL_FAILS = 10;                    // ~4 s sem o servidor responder
+  const READ = { seq: 0, id: null };
+  const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+  const kb = (n) => (n == null ? '' : n >= 1024 ? `${Math.round(n / 1024)} kB` : `${n} B`);
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const ROW_STATE = {
+    wait: ['j-falta', 'na fila'], run: ['j-info', 'lendo'], ok: ['j-ok', 'lido'],
+    done: ['j-ok', 'ok'], bad: ['j-err', 'falhou'], warn: ['j-warn', 'conferir'],
+    absent: ['j-falta', 'não tem'], skipped: ['j-falta', 'não lido'],
+  };
+
+  function readRow(name, text, state, size = '', head = false) {
+    const [cls, label] = ROW_STATE[state];
+    const dim = state === 'wait' || state === 'skipped' ? ' wait' : '';
+    return `<div class="read-row${dim}${head ? ' head' : ''}"><span><span class="j ${cls}">${label}</span></span>`
+      + `<span class="f">${escapeHtml(name)}</span><span class="d" title="${escapeHtml(text)}">${escapeHtml(text)}</span>`
+      + `<span class="z">${size}</span></div>`;
+  }
+
+  const who = (id) => `SEL-${id.model || '?'}, ${id.rid ? 'RID ' + id.rid : 'sem RID'}`;
+
+  function drawRead(snap) {
+    const over = snap.state !== 'running';
+    const kind = snap.error && snap.error.kind;
+    const connecting = snap.stage === 'connect';
+    const connection = !connecting ? 'done' : snap.state === 'failed' ? 'bad' : over ? 'skipped' : 'run';
+    let identity = connecting ? (over ? 'skipped' : 'wait') : over ? 'bad' : 'run';
+    let said = 'modelo e RID do relé';
+    if (kind === 'services') said = 'o relé não entrega nenhum arquivo';
+    else if (kind === 'no_settings') said = 'o relé não tem arquivos de ajustes';
+    else if (snap.found) {
+      identity = snap.matches ? 'done' : 'warn';
+      said = who(snap.found) + (snap.matches ? ': confere com o arquivo'
+        : snap.state === 'mismatch' ? '' : ': diferente do arquivo, aceito por você');
+    }
+    $('read-list').innerHTML = readRow('Conexão', `MMS em ${snap.ip}:102`, connection, '', true)
+      + readRow('Identificação', said, identity, '', true)
+      + snap.rows.map((f) => {
+        const state = !over ? f.state : f.state === 'wait' ? 'skipped' : f.state === 'run' ? 'bad' : f.state;
+        return readRow(f.file, f.note ? `${f.label}: ${f.note}` : f.label, state,
+          f.state === 'ok' || f.state === 'run' ? kb(f.size) : '');
+      }).join('');
+    const dealt = snap.rows.filter((f) => f.state !== 'wait' && f.state !== 'run').length;
+    $('read-tally').textContent = over || snap.stage !== 'files' ? ''
+      : `${dealt} de ${plural(snap.rows.length, 'arquivo', 'arquivos')}`;
+  }
+
+  function stopRead(kind, title, text, acts, extra = '') {
+    const el = $('read-stop');
+    $('read-cancel').hidden = true;
+    $('read-tally').textContent = '';
+    el.className = 'stop ' + kind;
+    el.innerHTML = `<div class="t">${escapeHtml(title)}</div><p>${escapeHtml(text)}</p>${extra}<div class="acts"></div>`;
+    acts.forEach(([label, run], i) => {
+      const b = document.createElement('button');
+      b.className = 'pri-btn' + (i === 0 ? ' primary' : '');
+      b.textContent = label;
+      b.addEventListener('click', run);
+      el.querySelector('.acts').appendChild(b);
+    });
+    el.scrollIntoView({ block: 'nearest' });
+  }
+
+  function leaveRead() {
+    READ.seq++;
+    if (READ.id) postJson('/online/cancel', { id: READ.id });
+    READ.id = null;
+  }
+  function backToIp() { leaveRead(); setStep(1); $('online-ip').focus(); $('online-ip').select(); }
+
+  async function startRead(accept = false) {
+    leaveRead();
+    const { seq } = READ;
+    const mine = () => seq === READ.seq;
+    const r = marked();
+    const retry = ['Tentar de novo', () => startRead(accept)];
+    const otherIp = ['Trocar IP', backToIp];
+    const picked = S.groups.filter((g) => S.selectedGroups.has(g.key));
+    setStatus('');
+    setStep('read');
+    $('read-stop').className = 'stop';
+    $('read-stop').replaceChildren();
+    $('read-cancel').hidden = false;
+    drawRead({ ip: T.ip, state: 'running', stage: 'connect',
+      rows: picked.map((g) => ({ file: g.file, label: g.label, state: 'wait' })) });
+
+    const started = await postJson('/online/start', {
+      rdb_key: r.rdb_key, relay_name: r.name, ip: T.ip,
+      groups: picked.map((g) => g.key), accept_mismatch: accept,
+    });
+    if (!mine()) {                          // saiu antes de a resposta chegar
+      if (started.ok) postJson('/online/cancel', { id: started.data.id });
+      return;
+    }
+    if (!started.ok) { stopRead('err', 'A leitura não começou', started.error, [retry, otherIp]); return; }
+    READ.id = started.data.id;
+
+    let snap = null;
+    for (let fails = 0; !snap || snap.state === 'running';) {
+      try {
+        const resp = await fetch(`/online/status?id=${READ.id}`);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        snap = await resp.json();
+        fails = 0;
+      } catch (e) {
+        if (mine() && ++fails >= POLL_FAILS) {
+          leaveRead();
+          stopRead('err', 'O servidor parou de responder', `${e.message || e}. Nada foi comparado.`, [retry]);
+        }
+      }
+      if (!mine()) return;
+      if (snap) drawRead(snap);
+      if (!snap || snap.state === 'running') await wait(POLL_MS);
+      if (!mine()) return;
+    }
+    READ.id = null;                         // acabou: nao ha mais o que cancelar
+
+    const absent = snap.rows.filter((f) => f.state === 'absent').map((f) => f.file);
+    const bad = snap.rows.filter((f) => f.state === 'bad').map((f) => f.file);
+    const compare = async () => {
+      const note = [
+        absent.length ? `O relé não tem ${plural(absent.length, 'arquivo escolhido', 'dos arquivos escolhidos')}: ${absent.join(', ')}.` : '',
+        bad.length ? `Fora da comparação, porque a leitura falhou: ${bad.join(', ')}.` : '',
+      ].filter(Boolean).join(' ');
+      const error = await runDiff([S.selectedRelays[0], { rdb_key: snap.key, relay_name: r.name }],
+        snap.read, note, mine);
+      if (error && mine()) stopRead('err', 'A comparação falhou', error, [retry]);
+    };
+    if (snap.state === 'done') { await compare(); return; }
+    if (snap.state === 'incomplete') {
+      stopRead('', plural(bad.length, 'arquivo não foi lido', 'arquivos não foram lidos'),
+        `O motivo está na linha de cada um. ${snap.read.length === 1 ? 'O outro pode' : 'Os demais podem'} ser ${snap.read.length === 1 ? 'comparado' : 'comparados'} mesmo assim.`,
+        [[`Comparar ${snap.read.length === 1 ? 'o' : 'os'} ${plural(snap.read.length, 'lido', 'lidos')}`, compare], retry]);
+      return;
+    }
+    if (snap.state === 'mismatch') { stopOnMismatch(snap, otherIp); return; }
+    if (snap.state === 'failed') { stopRead('err', snap.error.title, snap.error.text, [retry, otherIp]); return; }
+    stopRead('', 'A leitura foi interrompida', 'Outra leitura começou nesta sessão. Nada foi comparado.', [retry]);
+  }
+
+  function stopOnMismatch(snap, otherIp) {
+    const { expected: file, found } = snap;
+    const line = (label, a, b, none) => `<span class="k">${label}</span><span class="v">${escapeHtml(a || none)}</span>`
+      + `<span class="v${(a || '').trim().toLowerCase() === (b || '').trim().toLowerCase() ? '' : ' ne'}">${escapeHtml(b || none)}</span>`;
+    stopRead('', `O relé em ${snap.ip} não é o do arquivo`,
+      snap.can_accept ? 'Nada foi lido ainda. Comparar agora mostraria as diferenças entre dois relés distintos.'
+        : found.model ? 'As famílias são diferentes, então não há como comparar.'
+          : 'O relé não disse qual é o modelo, então não há como comparar.',
+      [otherIp].concat(snap.can_accept ? [['Comparar mesmo assim', () => startRead(true)]] : []),
+      '<div class="cmp"><span></span><span class="k">Arquivo</span><span class="k">Relé online</span>'
+        + line('Modelo', file.model && 'SEL-' + file.model, found.model && 'SEL-' + found.model, 'sem modelo')
+        + line('RID', file.rid, found.rid, 'sem RID') + '</div>');
+  }
+
+  $('read-back').addEventListener('click', () => { leaveRead(); setStep(2); });
+  $('read-cancel').addEventListener('click', () => {
+    leaveRead();
+    setStep(2);
+    setStatus('Leitura cancelada. Nada foi comparado.');
   });
+  $('reread').addEventListener('click', () => startRead());
 
   // ----- step 3: diff render ---------------------------------------------
   function flattenVars(group) {
@@ -293,15 +597,22 @@
   function countVerdicts(group) {
     const counter = {
       EQUAL: 0, EQUAL_LOGIC_DIFF_COMMENT: 0, DISPLACED: 0, VB_DIFF: 0,
-      EQUIVALENT: 0, DIFFERENT: 0, MISSING: 0,
+      EQUIVALENT: 0, DIFFERENT: 0, MISSING: 0, ONLY_FILE: 0, ONLY_ONLINE: 0,
     };
     for (const v of flattenVars(group)) counter[v.worst_verdict] = (counter[v.worst_verdict] || 0) + 1;
     return counter;
   }
+  const isOneSided = (vk) => vk === 'ONLY_FILE' || vk === 'ONLY_ONLINE';
+  // O que so' um dos lados tem fica fora do numero da aba: o rele manda ajustes
+  // que o QuickSet omite e vice-versa -- 164 num 411L, contra 14 diferencas --,
+  // e somados eles esconderiam em que grupo olhar.
   function diffCount(group) {
-    let n = 0;
-    for (const v of flattenVars(group)) if (v.worst_verdict !== 'EQUAL') n++;
-    return n;
+    let n = 0; let oneSided = 0;
+    for (const v of flattenVars(group)) {
+      if (isOneSided(v.worst_verdict)) oneSided++;
+      else if (v.worst_verdict !== 'EQUAL') n++;
+    }
+    return { n, oneSided };
   }
 
   function renderTabs() {
@@ -312,9 +623,10 @@
       tab.className = 'grp-tab';
       if (g.key === S.activeTab) tab.classList.add('active');
       const label = S.diff.group_labels[g.key] || g.key;
-      const dc = diffCount(g);
+      const { n: dc, oneSided } = diffCount(g);
       const dcStr = dc > 0 ? `<span class="stat">${dc}</span>` : '';
-      tab.title = dc > 0 ? `${label} - ${dc} diff` : label;
+      tab.title = label + (dc > 0 ? ` - ${dc} diff` : '')
+        + (oneSided > 0 ? ` - ${oneSided} só de um lado` : '');
       tab.innerHTML = `<span class="k">${escapeHtml(g.key)}</span>`
         + `<span class="lbl">${escapeHtml(label)}</span>${dcStr}`;
       tab.addEventListener('click', () => {
@@ -337,6 +649,8 @@
     VB_DIFF: 'DIFERENÇA DE VB',
     DIFFERENT: 'DIFERENTE',
     MISSING: 'FALTANTE',
+    ONLY_FILE: 'SÓ NO ARQUIVO',
+    ONLY_ONLINE: 'SÓ NO RELÉ',
   };
   // Veredito e' sempre <span class="j j-*">: pastilha na Regua, rotulo
   // tipografico na Folha, carimbo girado no Caderno. Quem pinta e' o tema.
@@ -348,27 +662,34 @@
     VB_DIFF: 'j-vb',
     DIFFERENT: 'j-dif',
     MISSING: 'j-falta',
+    ONLY_FILE: 'j-falta',
+    ONLY_ONLINE: 'j-falta',
   };
   const verdictSpan = (vk) =>
     `<span class="j ${VERDICT_J[vk] || 'j-falta'}">`
     + escapeHtml(VERDICT_LABEL[vk] || vk) + '</span>';
-  const VERDICT_ORDER = [
+  const BOTH_SIDES = [
     ['EQUAL',                    'eq'],
     ['EQUAL_LOGIC_DIFF_COMMENT', 'cm'],
     ['DISPLACED',                'disp'],
     ['EQUIVALENT',               'equiv'],
     ['VB_DIFF',                  'vbd'],
     ['DIFFERENT',                'diff'],
-    ['MISSING',                  'miss'],
   ];
+  // Com o rele online de um dos lados, "faltante" diz em qual deles falta.
+  const verdictOrder = () => BOTH_SIDES.concat(
+    S.diff && S.diff.relays.some((r) => r.online)
+      ? [['ONLY_FILE', 'miss'], ['ONLY_ONLINE', 'miss']] : [['MISSING', 'miss']]);
   const VERDICT_TITLES = {
     EQUAL: 'Texto idêntico',
     EQUAL_LOGIC_DIFF_COMMENT: 'Lógica igual, só o comentário difere',
     DISPLACED: 'Mesmo conteúdo, slot/posição diferente',
-    EQUIVALENT: 'Lógica equivalente após normalização',
+    EQUIVALENT: 'Lógica equivalente, ou o mesmo valor escrito de outro jeito',
     VB_DIFF: 'Diferença apenas em números de VB###',
     DIFFERENT: 'Conteúdo realmente diferente',
     MISSING: 'Ausente em pelo menos um relé',
+    ONLY_FILE: 'O arquivo tem, e o relé não entregou',
+    ONLY_ONLINE: 'O relé entregou, e o arquivo não tem',
   };
 
   function renderVerdictFilters() {
@@ -376,7 +697,7 @@
     el.innerHTML = '';
     const grp = S.diff && S.diff.groups.find(g => g.key === S.activeTab);
     const counts = grp ? countVerdicts(grp) : {};
-    for (const [vk, dotClass] of VERDICT_ORDER) {
+    for (const [vk, dotClass] of verdictOrder()) {
       const on = S.visibleVerdicts.has(vk);
       const count = counts[vk] || 0;
       const label = VERDICT_LABEL[vk] || vk;
@@ -405,8 +726,10 @@
     if (!grp) { out.innerHTML = '<div class="empty-state">Sem dados.</div>'; return; }
     const flat = flattenVars(grp);
     const counts = countVerdicts(grp);
+    const missing = S.diff.relays.some((x) => x.online)
+      ? `${counts.ONLY_FILE} só no arquivo | ${counts.ONLY_ONLINE} só no relé` : `${counts.MISSING} faltam`;
     $('diff-summary').textContent =
-      `${flat.length} variáveis | ${counts.EQUAL} IGUAL | ${counts.EQUAL_LOGIC_DIFF_COMMENT} +coment | ${counts.DISPLACED} DESLOC | ${counts.VB_DIFF} VB | ${counts.EQUIVALENT} EQUIV | ${counts.DIFFERENT} DIF | ${counts.MISSING} faltam`;
+      `${flat.length} variáveis | ${counts.EQUAL} IGUAL | ${counts.EQUAL_LOGIC_DIFF_COMMENT} +coment | ${counts.DISPLACED} DESLOC | ${counts.VB_DIFF} VB | ${counts.EQUIVALENT} EQUIV | ${counts.DIFFERENT} DIF | ${missing}`;
 
     const filterText = S.filterText.toLowerCase();
     // Re-filtra preservando a estrutura de secoes; secao vazia some.
@@ -440,11 +763,13 @@
     let thead = '<thead><tr><th></th><th>Variável</th><th>Campo</th>';
     for (const key of orderedKeys) {
       const r = relayByKey[key];
-      const title = r.rdb_filename ? `${r.label}\n${r.rdb_filename}\n\n(arraste para reordenar)` : r.label + '\n\n(arraste para reordenar)';
-      const sub = r.rdb_filename
-        ? `<span class="relay-rdb">${escapeHtml(midTrunc(r.rdb_filename))}</span>`
-        : '';
-      thead += `<th draggable="true" class="relay-col" data-relay-key="${escapeHtml(key)}" title="${escapeHtml(title)}"><span class="relay-name">${escapeHtml(r.label)}</span>${sub}</th>`;
+      const name = r.online ? 'Relé online' : r.label;
+      const from = r.online ? [`${r.online.ip} às ${r.online.read_at}`] : r.rdb_filename ? [midTrunc(r.rdb_filename)] : [];
+      // Outro rele, aceito por quem compara: a tabela nao pode deixar esquecer.
+      if (r.online && !r.online.matches) from.push(who(r.online));
+      const title = [name, ...(r.online ? from : [r.rdb_filename]), '', '(arraste para reordenar)'].filter((x) => x != null).join('\n');
+      const sub = from.map((x) => `<span class="relay-rdb">${escapeHtml(x)}</span>`).join('');
+      thead += `<th draggable="true" class="relay-col" data-relay-key="${escapeHtml(key)}" title="${escapeHtml(title)}"><span class="relay-name">${escapeHtml(name)}</span>${sub}</th>`;
     }
     thead += '<th>Status</th></tr></thead>';
 
@@ -591,7 +916,7 @@
   $('back-to-2').addEventListener('click', () => setStep(2));
   $('filter-name').addEventListener('input', (ev) => { S.filterText = ev.target.value; renderDiffContent(); });
   $('filter-all').addEventListener('click', () => {
-    for (const [vk] of VERDICT_ORDER) S.visibleVerdicts.add(vk);
+    for (const [vk] of verdictOrder()) S.visibleVerdicts.add(vk);
     renderVerdictFilters(); renderDiffContent();
   });
   $('filter-none').addEventListener('click', () => {
@@ -600,7 +925,7 @@
   });
   $('filter-diffs').addEventListener('click', () => {
     S.visibleVerdicts.clear();
-    for (const [vk] of VERDICT_ORDER) if (vk !== 'EQUAL') S.visibleVerdicts.add(vk);
+    for (const [vk] of verdictOrder()) if (vk !== 'EQUAL') S.visibleVerdicts.add(vk);
     renderVerdictFilters(); renderDiffContent();
   });
 
@@ -635,6 +960,16 @@
       .replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
   }
 
+  // Na regua o cabecalho da pagina gruda no topo, com altura que muda com a
+  // largura: a barra do passo 1 gruda logo abaixo dele, nao por baixo.
+  const head = document.querySelector('header');
+  new ResizeObserver(() => {
+    const h = getComputedStyle(head).position === 'sticky' ? head.offsetHeight : 0;
+    document.documentElement.style.setProperty('--head-h', h + 'px');
+  }).observe(head);
+
   // ----- init --------------------------------------------------------------
+  setStep(1);
+  renderRelayList();
   loadState();
 })();

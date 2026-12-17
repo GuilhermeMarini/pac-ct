@@ -308,7 +308,7 @@ def compute_diff_payload(
                     "name": fr.field_name,
                     "kind": fr.kind,
                     "verdict": _sided(fr),
-                    "note": fr.note,
+                    "note": fr.note if _sided(fr) == fr.verdict else None,
                     "cells": [
                         {
                             "relay": c.relay,
