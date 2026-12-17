@@ -6,9 +6,22 @@
 /* Tokens e casca vem de /theme.css (pacct/web/theme.py). Aqui fica so o que
    e' desta ferramenta -- e o diff de 659 linhas e' quase tudo. */
 main { padding: var(--s3) var(--s4) var(--s4); }
+/* Uma grade so' para as quatro etapas:
+   --gut   onde o texto comeca dentro de um quadro;
+   --ctl   a altura de todo botao e campo;
+   --cols  as colunas da lista de reles, que a barra de cima reusa, para o
+           campo de IP cair em cima da coluna de IP. */
+main.col-main {
+  --gut: 16px; --ctl: 32px;
+  --cols: 16px minmax(0, 1fr) 12ch 17ch 6ch minmax(0, 22ch);
+}
+.section-title { font: var(--w-bold) var(--fs-4)/20px var(--sans); margin: 0 0 8px; }
 
 /* Stepper */
-.stepper { display: flex; gap: 4px; margin-bottom: 12px; font-size: .8em; }
+.stepper {
+  display: flex; gap: 4px; margin-bottom: 20px; font-size: .8em;
+  scroll-margin-top: calc(var(--head-h, 0px) + 12px);
+}
 .stepper .step {
   flex: 1; padding: 5px 12px; background: var(--surface); border: 1px solid var(--border);
   border-radius: var(--radius); color: var(--text-2); cursor: default; text-align: center;
@@ -18,46 +31,95 @@ main { padding: var(--s3) var(--s4) var(--s4); }
 }
 .stepper .step.done { color: var(--ok); border-color: var(--ok); }
 
-#status { color: var(--text-2); font-size: .85em; min-height: 1.2em; margin: 6px 0; }
+#status { color: var(--text-2); font-size: .85em; min-height: 1.2em; margin: 0 0 12px; }
+#status:empty { display: none; }
 #status.err { color: var(--err); }
 #status.ok { color: var(--ok); }
 
-.view { display: none; }
+/* O tema separa section + section, e as etapas sao sections irmas: sem o
+   margin-top zerado, a 2 a 4 comecariam 30px abaixo da 1. */
+.view { display: none; margin-top: 0; }
 .view.active { display: block; }
 
-/* Relay picker */
-.relay-section { margin-top: 18px; }
-.relay-section-header {
-  display: flex; align-items: center; gap: 12px;
-  position: sticky; top: 0; z-index: 5;
-  background: var(--bg); padding: 8px 0;
-  border-bottom: 1px solid var(--border); margin-bottom: 10px;
+/* Quem esta sendo comparado com quem, nas etapas 2 a 4 do modo online */
+.cmp-ctx {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px;
+  margin: 0 0 12px; font-size: 13px; line-height: 20px;
 }
-.relay-section-header .spacer { flex: 1; }
-.relay-count { color: var(--text-2); font-size: .82em; font-family: var(--mono); }
-.relay-list { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: var(--s1); }
+.cmp-ctx:empty { display: none; }
+.cmp-ctx b { font-family: var(--mono); }
+.cmp-ctx .x { color: var(--text-2); }
+
+/* Relay picker: a barra gruda no topo e a lista rola por baixo dela */
+.relay-section { margin-top: 20px; }
+.sticky-top {
+  position: sticky; top: var(--head-h, 0px); z-index: 5;
+  background: var(--surface); padding: 8px 0; margin: -8px 0 0;
+}
+.relay-section-header { display: flex; align-items: baseline; gap: 12px; padding: 0 0 8px; }
+.relay-section-header .section-title { margin: 0; }
+.relay-count { color: var(--text-2); font-size: 12px; line-height: 20px; font-family: var(--mono); }
+
+/* O que vai ser comparado. Com um rele marcado vira o painel do rele online:
+   as mesmas colunas da lista, em duas linhas (rotulo, controle). */
+.cmp-bar {
+  display: grid; grid-template-columns: var(--cols); column-gap: 12px;
+  grid-template-rows: 20px auto; row-gap: 4px; align-items: center; box-sizing: border-box;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 10px var(--gut);
+}
+.cmp-bar.online { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+.cmp-bar .ttl {
+  grid-area: 1 / 1 / 2 / 4; align-self: baseline;
+  font-size: 14px; line-height: 20px; font-weight: var(--w-bold);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.cmp-bar .ttl .rn { font-family: var(--mono); }
+.cmp-bar .hint {
+  grid-area: 2 / 1 / 3 / 4; color: var(--text-2);
+  font-size: 13px; line-height: 16px; min-height: 32px;
+}
+.cmp-bar .hint.warn { color: var(--warn); }
+.cmp-bar .hint.err { color: var(--err); }
+.cmp-bar .hint button {
+  background: none; border: 0; padding: 0; font: inherit;
+  color: var(--accent); text-decoration: underline; cursor: pointer;
+}
+/* 9px = borda + respiro do campo: o texto dele cai na vertical dos IPs. */
+.cmp-bar .iplbl {
+  grid-area: 1 / 4 / 2 / 5; align-self: baseline; margin-left: -9px; padding-left: 9px;
+  color: var(--text-2); font-size: 12px; line-height: 16px;
+}
+.cmp-bar #online-ip {
+  grid-area: 2 / 4 / 3 / 5; margin: 0 0 0 -9px; width: calc(100% + 9px); max-width: none;
+  padding: 0 8px; font-family: var(--mono); justify-content: flex-start;
+}
+.cmp-bar #online-ip.bad { border-color: var(--err); }
+.cmp-bar .pri-btn { grid-area: 2 / 5 / 3 / 7; width: 100%; }
+.cmp-bar [hidden], .cmp-bar #online-ip[hidden] { display: none; }
+
+.relay-list { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 4px; }
 /* Grade, nao flex, pelo mesmo motivo da lista do copiador de mapa DNP: com
    `flex:1` no nome, cada linha quebrava as colunas num lugar diferente e o
    modelo de uma ficava longe do modelo da de baixo. As faixas sao as mesmas
    pra toda linha -- e a ultima e' `minmax(0,1fr)` pro nome do RDB encolher
    em vez de empurrar as outras. */
 .relay-row {
-  display: grid;
-  grid-template-columns: 16px minmax(0, 1fr) 12ch 15ch 5ch minmax(0, 22ch);
-  align-items: center; gap: 10px; padding: var(--s2) var(--s3);
+  display: grid; grid-template-columns: var(--cols); column-gap: 12px;
+  align-items: baseline; padding: 0 12px; line-height: 38px;
   border-radius: var(--radius); cursor: pointer;
 }
 .relay-row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .relay-row:hover { background: var(--surface-2); }
 .relay-row.selected { background: var(--tint-sel); }
 .relay-row.disabled { opacity: 0.45; cursor: not-allowed; }
-.relay-row input[type=checkbox] { margin: 0; }
-.relay-row .name { font-family: var(--mono); font-size: .9em; }
-.relay-row .model { color: var(--text-2); font-size: .82em; }
-.relay-row .ip { color: var(--text-2); font-size: .82em; font-family: var(--mono); }
+.relay-row input[type=checkbox] { margin: 0; align-self: center; }
+.relay-row .name { font-family: var(--mono); font-size: 13px; }
+.relay-row .model { color: var(--text-2); font-size: 13px; }
+.relay-row .ip { color: var(--text-2); font-size: 13px; font-family: var(--mono); }
 .relay-row .badge {
-  font-size: .72em; padding: 2px 6px; border-radius: var(--radius);
-  text-align: center;
+  font-size: .72em; padding: 0 6px; border-radius: var(--radius);
+  align-self: center; height: 22px; line-height: 20px; text-align: center;
   background: var(--surface-2); border: 1px solid var(--border);
 }
 .relay-row .badge.fam-2414 { color: var(--warn); border-color: var(--warn); }
@@ -68,29 +130,72 @@ main { padding: var(--s3) var(--s4) var(--s4); }
 .relay-row .badge.nonrelay { color: var(--text-2); }
 .relay-row .rdb-tag {
   color: var(--text-2); font-size: .72em; font-family: var(--mono);
-  background: var(--surface-2); padding: 1px 5px; border-radius: var(--radius);
+  background: var(--surface-2); padding: 0 5px; border-radius: var(--radius);
+  align-self: center; height: 22px; line-height: 22px;
 }
 
-/* Group picker */
-.group-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
+/* Group picker: a sigla tem coluna propria, para os nomes comecarem juntos */
+.group-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; }
 .group-card {
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
-  padding: var(--s2) var(--s3); cursor: pointer; transition: border-color .15s;
-  display: flex; align-items: center; gap: 8px;
+  padding: 0 var(--gut); cursor: pointer; transition: border-color .15s;
+  display: grid; grid-template-columns: 4ch minmax(0, 1fr) auto; grid-template-rows: 38px;
+  column-gap: 8px; align-items: baseline; line-height: 38px;
 }
 .group-card:hover { border-color: var(--accent); }
 .group-card.selected { border-color: var(--accent); background: var(--tint-sel); }
 .group-card.disabled { opacity: 0.4; cursor: not-allowed; }
-.group-card .glabel { flex: 1; font-size: .88em; }
-.group-card .gkey { font-family: var(--mono); font-size: .78em; color: var(--text-2); }
+.group-card .glabel { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.group-card .gkey { font-family: var(--mono); font-size: 12px; color: var(--text-2); }
 .group-card .partial { color: var(--warn); font-size: .7em; }
 
+/* Leitura do rele: situacao | arquivo | grupo | tamanho */
+.read-list { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 4px; }
+.read-row {
+  display: grid; grid-template-columns: 88px 17ch minmax(0, 1fr) 8ch; column-gap: 12px;
+  align-items: baseline; padding: 0 12px; line-height: 37px; min-height: 37px;
+  border-bottom: 1px solid var(--border-hair); font-size: 13px;
+}
+.read-row:last-child { border-bottom: 0; }
+.read-row .j { line-height: 1.4; }
+.read-row .f { font-family: var(--mono); }
+.read-row .d { color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.read-row .z { font-family: var(--mono); font-size: 12px; color: var(--text-2); text-align: right; }
+.read-row.wait > * { opacity: .55; }
+.read-row.head .f { font-family: inherit; font-weight: var(--w-bold); }
+
+/* Por que a leitura parou, e o que da' para fazer */
+.stop {
+  margin: 0 0 12px; padding: 14px var(--gut) 16px; background: var(--surface);
+  border: 1px solid var(--warn); box-shadow: inset 3px 0 0 var(--warn);
+  border-radius: var(--radius); font-size: 13px; line-height: 20px;
+}
+.stop.err { border-color: var(--err); box-shadow: inset 3px 0 0 var(--err); }
+.stop:empty { display: none; }
+.stop .t { font-size: 14px; font-weight: var(--w-bold); }
+.stop p { margin: 2px 0 12px; max-width: 75ch; }
+.stop .cmp {
+  display: grid; grid-template-columns: repeat(3, max-content); gap: 4px 28px;
+  margin: 0 0 14px; align-items: baseline;
+}
+.stop .cmp .k { color: var(--text-2); }
+.stop .cmp .v { font-family: var(--mono); }
+.stop .cmp .ne { color: var(--err); font-weight: var(--w-bold); }
+.stop .acts { display: flex; flex-wrap: wrap; gap: 8px; }
+
 /* Toolbar */
-.toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
+.toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; min-height: var(--ctl); flex-wrap: wrap; }
+.toolbar [hidden] { display: none; }
+.toolbar .back { margin-right: 12px; }
+.toolbar .tally { color: var(--text-2); font-size: 13px; }
 .toolbar button, .pri-btn {
   background: var(--surface); color: var(--text); border: 1px solid var(--border);
-  padding: 5px 12px; font: inherit; font-size: .85em;
-  border-radius: var(--radius); cursor: pointer;
+  padding: 0 12px; font: inherit; border-radius: var(--radius); cursor: pointer;
+}
+/* Todo controle com a mesma altura, e o texto no meio dela. */
+.toolbar button, .pri-btn, .toolbar input[type=search], #online-ip {
+  height: var(--ctl); box-sizing: border-box; font-size: 13px; line-height: 1;
+  display: inline-flex; align-items: center; justify-content: center; white-space: nowrap;
 }
 .toolbar button:hover, .pri-btn:hover { border-color: var(--accent); background: var(--surface-2); }
 .toolbar button:disabled, .pri-btn:disabled { opacity: 0.4; cursor: not-allowed; }
@@ -100,27 +205,27 @@ main { padding: var(--s3) var(--s4) var(--s4); }
 .toolbar .spacer { flex: 1; }
 .toolbar input[type=search] {
   background: var(--surface); color: var(--text); border: 1px solid var(--border);
-  padding: var(--s1) var(--s2); border-radius: var(--radius); font: inherit; font-size: .9em;
-  min-width: 220px;
+  padding: 0 var(--s2); border-radius: var(--radius); font-family: inherit;
+  min-width: 0; width: 26ch;
 }
-.toolbar label { color: var(--text-2); font-size: .85em; display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.toolbar label { color: var(--text-2); font-size: .85em; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
 
 /* Grupos: menu lateral a esquerda da tabela. Rola junto com ela (mesma
    altura util, via --diff-h) em vez de empurrar o diff para baixo. */
 .diff-layout {
   display: grid; grid-template-columns: 180px minmax(0, 1fr);
-  gap: 10px; align-items: start;
+  gap: 12px; align-items: start;
 }
 .grp-tabs {
   display: flex; flex-direction: column; gap: 2px;
   max-height: var(--diff-h, calc(100vh - 220px)); overflow-y: auto;
   background: var(--surface); border: 1px solid var(--border);
-  border-radius: var(--radius); padding: 5px;
+  border-radius: var(--radius); padding: 4px;
 }
 .grp-tab {
   display: flex; align-items: baseline; gap: 6px; width: 100%; text-align: left;
   background: transparent; border: 1px solid transparent;
-  padding: 5px 7px; font: inherit; font-size: .8em; color: var(--text-2);
+  padding: 0 8px; font: inherit; font-size: 13px; line-height: 30px; color: var(--text-2);
   border-radius: var(--radius); cursor: pointer; white-space: nowrap;
 }
 .grp-tab:hover { color: var(--text); background: var(--surface-2); }
@@ -128,17 +233,10 @@ main { padding: var(--s3) var(--s4) var(--s4); }
   color: var(--text); border-color: var(--accent); background: var(--surface-2);
   font-weight: var(--w-bold); box-shadow: inset 3px 0 0 var(--accent);
 }
-.grp-tab .k { font-family: var(--mono); font-size: .9em; opacity: .6; min-width: 1.8em; }
+.grp-tab .k { font-family: var(--mono); font-size: .9em; opacity: .6; min-width: 3.2ch; }
 .grp-tab .lbl { flex: 1; overflow: hidden; text-overflow: ellipsis; }
 .grp-tab .stat { font-family: var(--mono); font-size: .78em; opacity: .8; color: var(--warn); }
 .grp-tab.active .stat { opacity: 1; }
-
-/* Tela estreita: o menu volta a ser uma faixa horizontal sobre a tabela. */
-@media (max-width: 860px) {
-  .diff-layout { grid-template-columns: minmax(0, 1fr); }
-  .grp-tabs { flex-direction: row; flex-wrap: wrap; max-height: 120px; }
-  .grp-tab { width: auto; }
-}
 
 /* Diff table */
 /* A altura maxima e medida em JS (fitDiffHeight); o valor abaixo e so o
@@ -152,8 +250,10 @@ main { padding: var(--s3) var(--s4) var(--s4); }
 table.diff { width: 100%; border-collapse: collapse; font-size: .88em; }
 table.diff th, table.diff td {
   padding: 7px 10px; border-bottom: 1px solid var(--border); text-align: left;
-  vertical-align: top;
 }
+/* A primeira linha de cada celula na mesma linha de base. */
+table.diff th { vertical-align: top; }
+table.diff td { vertical-align: baseline; }
 table.diff th {
   background: var(--surface-2); color: var(--text-2);
   font-weight: 500; font-size: .76em; text-transform: uppercase;
@@ -171,7 +271,7 @@ table.diff th.relay-col:active { cursor: grabbing; }
 table.diff th.relay-col.dragging { opacity: .45; }
 table.diff th.relay-col.drop-target { box-shadow: inset 3px 0 0 var(--accent); }
 table.diff td.var-name {
-  font-family: var(--mono); font-weight: 500; white-space: nowrap;
+  font-family: var(--mono); font-size: 13px; font-weight: 500; white-space: nowrap;
 }
 /* Tipo / Variavel / Campo ficam congeladas a esquerda. Os deslocamentos
    --frz-* saem das larguras reais medidas em JS (freezeColumns) porque a
@@ -183,13 +283,13 @@ table.diff thead th:nth-child(1), table.diff tbody td:nth-child(1) { left: 0; }
 table.diff thead th:nth-child(2), table.diff tbody td:nth-child(2) { left: var(--frz-1, 30px); }
 table.diff thead th:nth-child(3), table.diff tbody td:nth-child(3) { left: var(--frz-2, 170px); }
 table.diff tr.section-header td { z-index: 1; }
-table.diff tr.field-row td.var-name { color: var(--text-2); padding-left: 24px; font-weight: normal; font-size: .85em; }
+table.diff tr.field-row td.var-name { color: var(--text-2); font-weight: normal; }
 table.diff td.kind-icon {
   width: 30px; text-align: center; color: var(--text-2);
-  font-family: var(--mono); font-size: .72em;
+  font-family: var(--mono); font-size: 11px;
 }
 table.diff td.value-cell {
-  font-family: var(--mono); font-size: .82em;
+  font-family: var(--mono); font-size: 12.5px;
   word-break: break-word; max-width: 320px;
 }
 table.diff td.value-cell .body { white-space: pre-wrap; }
@@ -206,7 +306,7 @@ tr.var-row.v-DISPLACED { --row-tint: var(--tint-displaced); }
 tr.var-row.v-VB_DIFF { --row-tint: var(--tint-vb); }
 tr.var-row.v-EQUIVALENT { --row-tint: var(--tint-equiv); }
 tr.var-row.v-DIFFERENT { --row-tint: var(--tint-err); }
-tr.var-row.v-MISSING { --row-tint: var(--tint-missing); }
+tr.var-row.v-MISSING, tr.var-row.v-ONLY_FILE, tr.var-row.v-ONLY_ONLINE { --row-tint: var(--tint-missing); }
 table.diff tr.field-row { --row-tint: var(--tint-field); }
 table.diff tbody tr { background: var(--row-tint, transparent); }
 table.diff tbody td:nth-child(-n+3) {
@@ -225,18 +325,17 @@ table.diff tr.section-header:first-child td { border-top: none; }
 /* Filtros por verdict: 1 checkbox por status. Substitui a legenda e os
    antigos toggles "Apenas diferencas / Incluir deslocados / Incluir VB". */
 .verdict-filters {
-  display: flex; flex-wrap: wrap; gap: 6px; font-size: .75em;
-  margin: 0 0 8px; padding: var(--s1) var(--s2);
-  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px;
 }
 .verdict-filters .vf {
   display: inline-flex; align-items: center; gap: 6px;
-  padding: 4px 9px; border: 1px solid var(--border); border-radius: var(--radius);
+  height: 24px; box-sizing: border-box; padding: 0 9px;
+  border: 1px solid var(--border); border-radius: var(--radius);
   cursor: pointer; user-select: none; background: var(--surface-2);
-  color: var(--text-2); font-family: var(--mono); font-size: .82em;
+  color: var(--text-2); font-family: var(--mono); font-size: 11px; line-height: 1;
   transition: opacity .12s, filter .12s;
 }
-.verdict-filters .vf input { margin: 0; cursor: pointer; }
+.verdict-filters .vf input { margin: 0; width: 13px; height: 13px; cursor: pointer; }
 .verdict-filters .vf .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
 .verdict-filters .vf .count { color: var(--text-2); opacity: .7; font-size: .9em; }
 .verdict-filters .vf.off { opacity: .35; filter: grayscale(60%); }
@@ -250,9 +349,27 @@ table.diff tr.section-header:first-child td { border-top: none; }
 .verdict-filters .dot.miss { background: var(--text-2); }
 
 .summary-row {
-  margin-top: 8px; padding: 5px 10px;
+  margin-top: 12px; padding: 7px 10px;
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
   color: var(--text-2); font-size: .82em; font-family: var(--mono);
+}
+
+/* Tela estreita: a barra empilha, e o menu de grupos volta a ser uma faixa
+   horizontal sobre a tabela. Fica no fim porque so' muda regras de cima. */
+@media (max-width: 860px) {
+  main.col-main { --cols: 16px minmax(0, 1fr) 7ch 14ch 6ch; }
+  .relay-row .rdb-tag { display: none; }
+  .cmp-bar { grid-template-columns: 17ch minmax(0, 1fr); grid-template-rows: auto auto auto var(--ctl); }
+  .cmp-bar .ttl { grid-area: 1 / 1 / 2 / 3; }
+  .cmp-bar .hint { grid-area: 2 / 1 / 3 / 3; min-height: 0; }
+  .cmp-bar .iplbl { grid-area: 3 / 1 / 4 / 2; margin: 4px 0 0; padding: 0; }
+  .cmp-bar #online-ip { grid-area: 4 / 1 / 5 / 2; margin: 0; width: 100%; }
+  .cmp-bar .pri-btn { grid-area: 4 / 2 / 5 / 3; width: auto; justify-self: start; }
+  .read-row { grid-template-columns: 88px 14ch minmax(0, 1fr); }
+  .read-row .z { display: none; }
+  .diff-layout { grid-template-columns: minmax(0, 1fr); }
+  .grp-tabs { flex-direction: row; flex-wrap: wrap; max-height: 120px; }
+  .grp-tab { width: auto; }
 }
 </style></head>
 <body>
@@ -262,7 +379,7 @@ table.diff tr.section-header:first-child td { border-top: none; }
     <h1>Comparador de Ajustes</h1>
     <div class="sub">Compara at&eacute; 7 rel&eacute;s SEL da mesma fam&iacute;lia
       (2414, 2440, 3xx, 4xx, 7xx) a partir de RDBs (QuickSet) e GRXs (SEL Grid), misturados
-      &agrave; vontade.</div>
+      &agrave; vontade, ou <b>um rel&eacute; do arquivo com o rel&eacute; online</b>, por MMS.</div>
   </div>
   <span class="spacer"></span>
   <a class="lnk" href="/" title="Voltar ao menu de ferramentas">&#x2190; Menu</a>
@@ -271,12 +388,8 @@ table.diff tr.section-header:first-child td { border-top: none; }
 <!--NAV:settings-compare-->
 <div class="grid">
 <main class="col-main">
-  <div class="stepper">
-    <div class="step active" data-step="1">1. Arquivos e relés</div>
-    <div class="step" data-step="2">2. Grupos</div>
-    <div class="step" data-step="3">3. Diff</div>
-  </div>
-
+  <div class="stepper" id="stepper"></div>
+  <div class="cmp-ctx" id="ctx"></div>
   <div id="status"></div>
 
   <!-- VIEW 1: RDB/GRX + relay picker -->
@@ -285,11 +398,18 @@ table.diff tr.section-header:first-child td { border-top: none; }
     <div id="rdb-list"></div>
 
     <div class="relay-section">
-      <div class="relay-section-header">
-        <div class="section-title" style="margin:0">Relés disponíveis (selecione 2 a 7 da mesma família)</div>
-        <span class="relay-count" id="relay-count"></span>
-        <span class="spacer"></span>
-        <button class="pri-btn primary" id="to-step-2" disabled>Continuar para grupos &rarr;</button>
+      <div class="sticky-top">
+        <div class="relay-section-header">
+          <div class="section-title">Relés disponíveis</div>
+          <span class="relay-count" id="relay-count"></span>
+        </div>
+        <div class="cmp-bar" id="cmp-bar">
+          <div class="ttl" id="bar-ttl"></div>
+          <div class="hint" id="bar-hint" aria-live="polite"></div>
+          <label class="iplbl" id="bar-ip" for="online-ip" hidden>IP do relé</label>
+          <input type="text" id="online-ip" inputmode="decimal" autocomplete="off" spellcheck="false" hidden>
+          <button class="pri-btn primary" id="to-step-2" disabled>Continuar para grupos &rarr;</button>
+        </div>
       </div>
       <div class="relay-list" id="relay-list">
         <div class="empty-state">Escolha um RDB ou GRX acima.</div>
@@ -299,22 +419,34 @@ table.diff tr.section-header:first-child td { border-top: none; }
 
   <!-- VIEW 2: group picker -->
   <section class="view" id="view-2">
-    <div class="section-title">Grupos de ajustes (abas)</div>
     <div class="toolbar">
+      <button id="back-to-1" class="back">&larr; Trocar relés</button>
       <button id="group-all">Selecionar todos</button>
       <button id="group-none">Limpar</button>
       <button id="group-logic">Apenas lógica</button>
       <span class="spacer"></span>
-      <button id="back-to-1">&larr; Trocar relés</button>
       <button class="pri-btn primary" id="to-step-3" disabled>Comparar &rarr;</button>
     </div>
     <div class="group-grid" id="group-grid"></div>
   </section>
 
+  <!-- VIEW read: leitura do relé por MMS, so' no modo online -->
+  <section class="view" id="view-read">
+    <div class="toolbar">
+      <button id="read-back" class="back">&larr; Trocar grupos</button>
+      <span class="tally" id="read-tally"></span>
+      <span class="spacer"></span>
+      <button id="read-cancel">Cancelar leitura</button>
+    </div>
+    <div class="stop" id="read-stop" role="alert"></div>
+    <div class="read-list" id="read-list"></div>
+  </section>
+
   <!-- VIEW 3: diff results -->
   <section class="view" id="view-3">
     <div class="toolbar">
-      <button id="back-to-2">&larr; Trocar grupos</button>
+      <button id="back-to-2" class="back">&larr; Trocar grupos</button>
+      <button id="reread" hidden>Ler do rel&eacute; de novo</button>
       <input type="search" id="filter-name" placeholder="Filtrar por nome...">
       <span class="spacer"></span>
       <button id="filter-all" type="button" title="Marcar todos">todos</button>
@@ -342,14 +474,17 @@ table.diff tr.section-header:first-child td { border-top: none; }
     aparecem desabilitados na lista.</div>
   <div class="note"><span class="n">2</span><b>Equivalente</b> quer dizer que as
     equa&ccedil;&otilde;es diferem no texto mas d&atilde;o o mesmo resultado, provado
-    por &aacute;lgebra booleana. <b>Deslocado</b> &eacute; a mesma l&oacute;gica em
+    por &aacute;lgebra booleana, ou que s&oacute; muda a grafia do valor (mai&uacute;sculas,
+    casas decimais). <b>Deslocado</b> &eacute; a mesma l&oacute;gica em
     outra vari&aacute;vel (LT03 aqui, LT04 l&aacute;).</div>
   <div class="note"><span class="n">3</span><b>Difere VB</b> muda s&oacute; o
     n&uacute;mero do Virtual Bit. A l&oacute;gica &eacute; a mesma, mas confira o
     mapeamento GOOSE antes de igualar.</div>
-  <div class="note"><span class="n">4</span>A compara&ccedil;&atilde;o &eacute; sobre
-    o <b>arquivo</b> (RDB ou GRX), n&atilde;o sobre o rel&eacute;. Confirme que
-    o arquivo &eacute; o mesmo que foi baixado no equipamento.</div>
+  <div class="note"><span class="n">4</span>Com dois ou mais rel&eacute;s marcados, a
+    compara&ccedil;&atilde;o &eacute; entre <b>arquivos</b>. Com um s&oacute;, ela &eacute; entre o arquivo
+    e <b>o que o rel&eacute; entrega na hora da leitura</b>.</div>
+  <div class="note"><span class="n">5</span>A leitura por MMS <b>n&atilde;o altera nada no rel&eacute;</b>.
+    Os arquivos lidos ficam numa pasta tempor&aacute;ria da sua sess&atilde;o e s&atilde;o apagados com ela.</div>
 </aside>
 </div>
 </div>

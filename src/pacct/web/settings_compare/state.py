@@ -12,7 +12,8 @@ the web layer. The routes that call these are in `handler.py`.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
 
 from sellib.rdb import RdbInfo, relay_meta
 from sellib.selogic.catalog import (
@@ -24,12 +25,31 @@ from sellib.selogic.catalog import (
 from sellib.selogic.model import RelayModel, normalize_relay
 
 from pacct.web.settings_compare import model
+from pacct.web.settings_compare.online import Reading
+
+
+@dataclass(frozen=True)
+class OnlineSource:
+    """A source that is not a file of the project but a relay, read over MMS."""
+    ip: str
+    read_at: str        # "HH:MM"
+    model: str          # "487E-5"
+    rid: str
+    matches: bool       # same model and RID as the file's relay
 
 
 @dataclass
 class SettingsCompareState:
     """RDBs the user loaded (referenced by their short sha256)."""
     rdbs: dict[str, RdbInfo] = field(default_factory=dict)
+    # The relays read online, under the same keys as `rdbs`: each one is an
+    # entry there as well, which is what lets `/diff` take it for a file.
+    online: dict[str, OnlineSource] = field(default_factory=dict)
+    # Every relay reading this visitor started, by its id.
+    readings: dict[str, Reading] = field(default_factory=dict)
+    # IED -> addresses of each SCD of the project, by sha256: what is asked of
+    # it never changes, and parsing a real one takes about a second.
+    scd_ips: dict[str, dict[str, tuple[str, ...]]] = field(default_factory=dict)
     # Cache of the normalised RelayModel by (rdb_sha, relay_name).
     relay_cache: dict[tuple[str, str], RelayModel] = field(default_factory=dict)
 
@@ -40,13 +60,13 @@ class SettingsCompareState:
 # -----------------------------------------------------------------------------
 
 @dataclass(frozen=True)
-class _SettingsRelay:
+class SettingsRelay:
     name: str
     model: str | None
     ip: str | None
 
 
-def _relays_of(info: RdbInfo) -> list[_SettingsRelay]:
+def _relays_of(info: RdbInfo) -> list[SettingsRelay]:
     """Every relay of the extraction, with or without a `.gle`.
 
     Walks `Relays/` instead of reading `info.relays` on the same grounds as
@@ -68,8 +88,21 @@ def _relays_of(info: RdbInfo) -> list[_SettingsRelay]:
     for d in sorted(relays_dir.iterdir(), key=lambda p: p.name):
         if d.is_dir():
             model, ip = relay_meta(info.extract_dir, d.name)
-            out.append(_SettingsRelay(name=d.name, model=model, ip=ip))
+            out.append(SettingsRelay(name=d.name, model=model, ip=ip))
     return out
+
+
+def file_relay(st: SettingsCompareState, lock, rdb_key: object,
+               relay_name: object) -> tuple[RdbInfo, SettingsRelay] | None:
+    """One relay of one of the project's FILES, or None. A relay read online is
+    a source of the diff and not a file, so it is not found here."""
+    with lock:
+        info = (st.rdbs.get(rdb_key) if isinstance(rdb_key, str)
+                and rdb_key not in st.online else None)
+    if info is None:
+        return None
+    relay = next((r for r in _relays_of(info) if r.name == relay_name), None)
+    return (info, relay) if relay is not None else None
 
 
 def _get_or_normalize_relay(
@@ -104,6 +137,56 @@ def _get_or_normalize_relay(
     with lock:
         st.relay_cache[cache_key] = normalized
     return normalized
+
+
+def register_online(st: SettingsCompareState, lock, key: str,
+                    extract_dir: Path, source: OnlineSource) -> None:
+    """Make a relay read online a source of this session, under `key`.
+
+    `extract_dir` is laid out like an extracted RDB, so from here on nothing
+    but the column title knows the difference. The key stands in for the
+    sha256 because it is what the normalised relay is cached by, and two
+    readings of one relay are two different things.
+    """
+    info = RdbInfo(rdb_path=extract_dir, extract_dir=extract_dir, sha256=key,
+                   reused=False, relays=[], display_name=source.ip)
+    with lock:
+        st.rdbs[key] = info
+        st.online[key] = source
+
+
+def start_reading(st: SettingsCompareState, lock, reading: Reading) -> list[Reading]:
+    """Make `reading` the one that is running: whoever starts again is no longer
+    looking at the last one. Returns the ones it has to wait for, those talking
+    to the same relay. One at another address is not waited for: it is often the
+    wrong IP just corrected, hanging until it times out."""
+    with lock:
+        running = list(st.readings.values())
+        st.readings[reading.id] = reading
+    for other in running:
+        other.cancel()
+    return [other for other in running if other.ip == reading.ip]
+
+
+def reading_status(st: SettingsCompareState, lock, reading: Reading) -> dict:
+    """The reading's snapshot and, once there is something to compare, the key
+    `/diff` knows it by.
+
+    It becomes a source here, when its end is first reported, and not on the
+    reading's own thread: a poll landing between the last file and the
+    registration would be told "done" about a key that does not exist yet.
+    """
+    snap = reading.snapshot()
+    key = None
+    if snap["state"] in ("done", "incomplete"):
+        key = f"online-{reading.id}"
+        with lock:
+            known = key in st.online
+        if not known:
+            register_online(st, lock, key, reading.extract_dir, OnlineSource(
+                ip=snap["ip"], read_at=snap["read_at"], model=snap["found"]["model"],
+                rid=snap["found"]["rid"], matches=snap["matches"]))
+    return {**snap, "key": key}
 
 
 def rdb_summary(rdb_key: str, info: RdbInfo, kind: str = "rdb") -> dict:
@@ -205,18 +288,39 @@ def compute_diff_payload(
             rk: st.rdbs[rk].display_name if rk in st.rdbs else ""
             for rk in {ref["rdb_key"] for ref in relay_refs}
         }
+        online = {ref["rdb_key"]: st.online[ref["rdb_key"]]
+                  for ref in relay_refs if ref["rdb_key"] in st.online}
+
+    def _sided(fr: model.FieldRow) -> str:
+        """MISSING says one side does not have it; with the device on one of
+        the sides, which one it is is the whole question."""
+        if fr.verdict != "MISSING" or len(online) != 1:
+            return fr.verdict
+        on_relay = any(c.present and c.relay.split("|")[0] in online for c in fr.cells)
+        return "ONLY_ONLINE" if on_relay else "ONLY_FILE"
+
+    def _worst(vr: model.VariableRow) -> str:
+        """Between files a missing field outranks a different one. Here it must
+        not: the one-sided settings are left out of a tab's number and have a
+        filter of their own, and would take the difference with them."""
+        if vr.worst_verdict != "MISSING" or len(online) != 1:
+            return vr.worst_verdict
+        both = [fr for fr in vr.fields if fr.verdict not in ("MISSING", "EQUAL")]
+        if both:
+            return max(both, key=lambda fr: model.verdict_severity(fr.verdict)).verdict
+        return next(_sided(fr) for fr in vr.fields if fr.verdict == "MISSING")
 
     def _var_payload(vr: model.VariableRow) -> dict:
         return {
             "name": vr.name,
             "var_kind": vr.var_kind,
-            "worst_verdict": vr.worst_verdict,
+            "worst_verdict": _worst(vr),
             "fields": [
                 {
                     "name": fr.field_name,
                     "kind": fr.kind,
-                    "verdict": fr.verdict,
-                    "note": fr.note,
+                    "verdict": _sided(fr),
+                    "note": fr.note if _sided(fr) == fr.verdict else None,
                     "cells": [
                         {
                             "relay": c.relay,
@@ -282,6 +386,8 @@ def compute_diff_payload(
                 "label": m.relay_name,
                 "relaytype": m.relaytype,
                 "rdb_filename": rdb_filenames.get(k.split("|")[0], ""),
+                "online": (asdict(online[k.split("|")[0]])
+                           if k.split("|")[0] in online else None),
             }
             for k, m in models
         ],

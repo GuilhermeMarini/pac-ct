@@ -49,7 +49,13 @@ cfbwrite>=1.0
 # 3.2.x nothing fails -- the two models simply come back with no family, listed
 # and greyed out -- so it is this floor, and not an import error, that makes an
 # update bring the comparison with it.
-SELlib>=3.3.0
+#
+# 3.4.0 is the floor because it reads a settings file the way the relay itself
+# serves it: a 4xx quotes the name of each setting (`"EMMSFS",Y`) and opens the
+# file with an `[IOBOARDS]` block that is not settings. The Comparador de
+# Ajustes compares a file with the relay online since 1.19.0, and with 3.3.x
+# the reading of any 4xx fails, because not one setting in its files is read.
+SELlib>=3.4.0
 openpyxl>=3.1
 # py61850. Two things now, where it used to be one. It is still the GLV's MMS
 # transport (`MmsClient`, `decode_data_definition`, `py61850.mms.pdu`), and

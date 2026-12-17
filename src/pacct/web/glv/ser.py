@@ -70,13 +70,13 @@ import threading
 import time
 from dataclasses import dataclass
 
-from py61850 import FileTransfer
 from py61850.errors import Iec61850Error, MmsError
+
+from pacct.web import mms_files
+from pacct.web.mms_files import MMS_PORT
 
 CSER_PATH = "/REPORTS/CSER.TXT"
 SER_PATH = "/REPORTS/SER.TXT"
-MMS_PORT = 102
-SOCKET_TIMEOUT = 10.0
 # Two panels asking for the same relay within this long share one read: the
 # second request waits on the lock and finds a result too fresh to repeat.
 MIN_REREAD_S = 1.0
@@ -361,11 +361,6 @@ def _build(f: tuple[str, ...], cols: dict[str, int], tenths: bool,
 
 # -- one conversation with the relay -------------------------------------------
 
-def _is_missing(e: Exception) -> bool:
-    text = str(e)
-    return "duplicate-filename" in text or "non-existent" in text
-
-
 def read_ser(client, known_path: str | None, anchor: tuple | None) -> ReadResult:
     """Read whichever of the two files this relay has, the one it had last
     time first. A refused FileOpen leaves the association good for the next."""
@@ -373,16 +368,12 @@ def read_ser(client, known_path: str | None, anchor: tuple | None) -> ReadResult
         try:
             return read_newer_than(client, path, anchor)
         except MmsError as e:
-            if not _is_missing(e):
+            if not mms_files.is_missing(e):
                 raise
-    try:
-        client.file_directory(None)
-    except MmsError as e:
-        if _is_missing(e):
-            raise SerError("o relé responde MMS, mas não serve nenhum arquivo: "
-                           "os serviços de arquivo MMS parecem desligados "
-                           "(ajuste EMMSFS da porta Ethernet)") from e
-        raise
+    if mms_files.services_off(client):
+        raise SerError("o relé responde MMS, mas não serve nenhum arquivo: "
+                       "os serviços de arquivo MMS parecem desligados "
+                       "(ajuste EMMSFS da porta Ethernet)")
     raise SerError(f"o relé não tem {CSER_PATH} nem {SER_PATH}")
 
 
@@ -409,17 +400,12 @@ def explain(e: Exception, ip: str, port: int) -> str:
         return ("o relé recusou a leitura do SER (file-access-denied): os "
                 "serviços de arquivo MMS podem estar desabilitados nos ajustes "
                 "da porta Ethernet")
-    if text.startswith("cannot connect"):
+    kind = mms_files.failure_kind(e)
+    if kind == "unreachable":
         return f"sem conexão MMS com {ip}:{port} ({text.split(': ', 1)[-1]})"
-    if "expected CC" in text:
-        # A COTP disconnect where the confirm should be: something listens on
-        # 102 and will not have us (measured on an RTAC).
+    if kind == "refused":
         return f"o equipamento em {ip}:{port} recusou a conexão MMS"
     return f"MMS {ip}:{port}: {text}"
-
-
-def _default_client(ip: str, port: int):
-    return FileTransfer(ip, port, timeout=SOCKET_TIMEOUT)
 
 
 class SerLog:
@@ -434,7 +420,7 @@ class SerLog:
         self.ip = ip
         self.port = port
         self.logger = logger
-        self._make_client = make_client or _default_client
+        self._make_client = make_client or mms_files.default_client
         # Held for the whole read: one conversation with the relay at a time,
         # and a payload is never built from a half-merged list.
         self._lock = threading.Lock()

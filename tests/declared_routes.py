@@ -67,7 +67,7 @@ INFRASTRUCTURE: tuple[Route, ...] = (
     Route("mount", "GET", "/library", "The visitor's project files. PEEKS the session and never creates one, so an empty answer means no session."),
 )
 
-#: The nine mounts' own routes, 87 of them.
+#: The nine mounts' own routes, 91 of them.
 ROUTES: tuple[Route, ...] = (
     # -- dashboard (the home, mounted at the root) ---------------------------
     Route("dashboard", "GET", "/", "The menu. Resolves <!--VERSION--> here; the nav and menu body are resolved by the dispatcher, which knows the theme."),
@@ -146,6 +146,10 @@ ROUTES: tuple[Route, ...] = (
     Route("settings_compare", "GET", "/state", "The PROJECT's RDBs, not the ones this tool has adopted. Listing also registers them."),
     Route("settings_compare", "POST", "/groups", "{relays:[{rdb_key,relay_name}]} -- the setting groups those relays share."),
     Route("settings_compare", "POST", "/diff", "{relays,groups} -- the comparison. Status is derived from whether the payload carries an error key."),
+    Route("settings_compare", "POST", "/online/target", "{rdb_key,relay_name} -- the address to offer for reading that relay online, and where it came from."),
+    Route("settings_compare", "POST", "/online/start", "{rdb_key,relay_name,ip,groups,accept_mismatch} -- read those groups off the relay over MMS. 202 with the id; cancels the visitor's previous reading."),
+    Route("settings_compare", "GET", "/online/status", "?id= -- how a reading is going. Carries the key `/diff` takes once there is something to compare."),
+    Route("settings_compare", "POST", "/online/cancel", "{id} -- stop a reading. Answers its status."),
 
     # -- dnp_map -------------------------------------------------------------
     Route("dnp_map", "GET", "/", "The landing page."),

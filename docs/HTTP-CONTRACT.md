@@ -20,7 +20,7 @@ test can read:
 | | |
 |---|---|
 | `docs/HTTP-CONTRACT.md` | this file — the reasoning, the parameters, the oddities |
-| `tests/declared_routes.py` | the same 92 routes as data |
+| `tests/declared_routes.py` | the same 96 routes as data |
 | `tests/test_http_contract.py` | asserts the tree and the declaration agree **in both directions** |
 
 A route added to a handler and not declared fails the suite. A route deleted
@@ -41,7 +41,7 @@ and no more, and a declaration nobody verifies is worse than no declaration.
 ## The shape of the API
 
 - **Two verbs.** `GET` and `POST`. There is no `do_PUT` or `do_DELETE` anywhere
-  in the tree, and 87 routes are spelled with the two. `POST /remove` deletes a
+  in the tree, and 91 routes are spelled with the two. `POST /remove` deletes a
   file; `POST /diagrams/close` closes a tab.
 - **JSON in, JSON out**, with the exceptions named below: the screens are HTML,
   the downloads are bytes, one route is Server-Sent Events, and every
@@ -360,15 +360,37 @@ Mounted at `/gle-exporter` — 7 routes.
 
 ### `settings_compare` — Comparador de Ajustes
 
-Mounted at `/settings-compare` — 5 routes.
+Mounted at `/settings-compare` — 9 routes.
 
 | Method | Path | What it does |
 |---|---|---|
 | GET | `/` | The landing page. |
+| GET | `/online/status` | ?id= -- how a reading is going. Carries the key `/diff` takes once there is something to compare. |
 | GET | `/settings-state` | Liveness sentinel. |
 | GET | `/state` | The PROJECT's RDBs, not the ones this tool has adopted. Listing also registers them. |
 | POST | `/diff` | {relays,groups} -- the comparison. Status is derived from whether the payload carries an error key. |
 | POST | `/groups` | {relays:[{rdb_key,relay_name}]} -- the setting groups those relays share. |
+| POST | `/online/cancel` | {id} -- stop a reading. Answers its status. |
+| POST | `/online/start` | {rdb_key,relay_name,ip,groups,accept_mismatch} -- read those groups off the relay over MMS. 202 with the id; cancels the visitor's previous reading. |
+| POST | `/online/target` | {rdb_key,relay_name} -- the address to offer for reading that relay online, and where it came from. |
+
+**The `/online/` four put a relay read off the device where a second file would
+go.** `/online/start` answers as soon as the thread is running and the screen
+polls `/online/status`, whose `state` is one of `running`, `done`, `incomplete`
+(a file was refused; the rest can be compared), `mismatch`, `failed` (with
+`error: {kind, title, text}`, worded for the screen) and `cancelled`. A failed
+reading is a **200**: the request for the status succeeded, and the 4xx are kept
+for a request that was wrong. `mismatch` means the device's model or RID is not
+the file's and no group was read; `can_accept` says whether starting again with
+`accept_mismatch: true` is allowed, which it is not across families. `key` is
+null until the state is `done` or `incomplete`, and then goes to `/diff` as a
+`rdb_key`, with `read` as the groups. It never shows up in `/state`. Refusals:
+400 for a relay that is not in a file of the project, an address that is not
+IPv4, or no known group; 404 for a reading this visitor did not start.
+
+`/online/target` answers `{ip, source, options, file_ip, emmsfs}`. `source` is
+`"arquivo"`, `"scd"` or `""` with no address to offer; `options` is every
+address the SCD has for that IED.
 
 ### `dnp_map` — Editor de Mapa DNP
 
@@ -505,7 +527,7 @@ the library.
 
 ## What is tested, and what is not
 
-**Every one of the 87 tool routes is now executed by the suite**, measured by
+**Every one of the 91 tool routes is now executed by the suite**, measured by
 tracing the handler files during a full run rather than by grepping the tests
 for paths — 84 of 84 branch bodies (three branches serve two routes each). The
 five infrastructure routes have 31 tests of their own.
