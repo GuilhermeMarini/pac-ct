@@ -61,12 +61,35 @@ def test_a_third_relay_that_really_differs_wins_over_letter_case(tmp_path):
     assert _variables(_payload(tmp_path, sides, "P5"))["NETASPD"]["worst_verdict"] == "DIFFERENT"
 
 
-def test_numbers_with_other_decimals_in_an_equation_are_equivalent(tmp_path):
+def _s1(value: str) -> dict[str, bytes]:
+    return {"SET_S1.TXT": f'[S1]\r\n"LL",{value}\r\n'.encode()}
+
+
+def test_a_number_with_other_decimals_is_equal(tmp_path):
+    """`200.00` and `200` are one setting: nobody has to look at the row."""
+    row = _variables(_payload(tmp_path, [_s1("200.00"), _s1("200")], "S1"))["LL"]
+    assert row["worst_verdict"] == "EQUAL"
+    assert row["fields"][0]["note"] is None
+
+
+def test_a_number_that_is_only_close_is_not_equal(tmp_path):
+    """Equal means the same number, not one within the rounding tolerance."""
+    row = _variables(_payload(tmp_path, [_s1("1000000"), _s1("1000001")], "S1"))["LL"]
+    assert row["worst_verdict"] != "EQUAL"
+
+
+def test_numbers_with_other_decimals_in_an_equation_are_equal(tmp_path):
     sides = [_l1_751("SC02 * 1.00 + SC03 * 65000.00 # TEMPO"),
-             _l1_751("SC02 * 1.0000 + SC03 * 65000.0000 # TEMPO")]
+             _l1_751("SC02 * 1.0000 + SC03 * 65000 # TEMPO")]
     row = _variables(_payload(tmp_path, sides, "L1", "SEL-751"))["MV01"]
-    assert row["worst_verdict"] == "EQUIVALENT"
-    assert row["fields"][0]["note"] == "mesmos números, com outras casas decimais"
+    assert row["worst_verdict"] == "EQUAL"
+    assert row["fields"][0]["note"] is None
+
+
+def test_an_equation_with_other_decimals_and_another_comment_says_so(tmp_path):
+    sides = [_l1_751("SC02 * 1.00 # TEMPO"), _l1_751("SC02 * 1.0000 # ATRASO")]
+    row = _variables(_payload(tmp_path, sides, "L1", "SEL-751"))["MV01"]
+    assert row["worst_verdict"] == "EQUAL_LOGIC_DIFF_COMMENT"
 
 
 def test_an_equation_with_another_number_is_still_different(tmp_path):
