@@ -20,10 +20,11 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 
 from sellib.selogic.catalog import Dialect
+from sellib.selogic.compare import CompareResult, compare
 from sellib.selogic.compare import Kind as CmpKind
-from sellib.selogic.compare import compare
 from sellib.selogic.model import RelayModel, Variable
 
 # -----------------------------------------------------------------------------
@@ -113,20 +114,51 @@ def _plain_numbers(text: str) -> str:
     return _DECIMAL_RE.sub(short, " ".join(text.split()))
 
 
+def _same_number(a: str, b: str) -> bool:
+    """`200.00` and `200` are one number; `1000000` and `1000001` are two, even
+    though `sellib` finds them within its rounding tolerance."""
+    try:
+        return Decimal(a.strip()) == Decimal(b.strip())
+    except InvalidOperation:
+        return False
+
+
+def _compare_cells(a: CellPayload, b: CellPayload, kind: CmpKind,
+                   dialect: Dialect) -> CompareResult:
+    """`sellib`'s verdict, except that the same numbers written with other
+    decimals are EQUAL.
+
+    `sellib` calls `200.00` against `200` EQUIVALENT, "numericamente iguais",
+    because the text differs. Here the question is whether someone has to look
+    at the row, and nobody does: a 751 read online writes every number in its
+    equations with four decimals (20 of the 26 settings that came out DIFFERENT
+    between one and its RDB), and a numeric setting may come back without the
+    file's zeros. Only the decimals are forgiven: in an equation the comment
+    still counts, as it does between two files.
+    """
+    r = compare(a.value, b.value, kind=kind, dialect=dialect)
+    if r.verdict not in ("EQUIVALENT", "DIFFERENT"):
+        return r
+    if kind == "number" and _same_number(a.value, b.value):
+        return CompareResult("EQUAL")
+    if kind == "logic" and _plain_numbers(a.body or a.value) == _plain_numbers(b.body or b.value):
+        if a.comment.strip() == b.comment.strip():
+            return CompareResult("EQUAL")
+        return CompareResult("EQUAL_LOGIC_DIFF_COMMENT")
+    return r
+
+
 def _respelled(texts: list[str], kind: CmpKind) -> str | None:
     """The note when the texts are one value spelled in different ways, or None.
 
     A relay read online hands back values it did not change in its own
-    spelling: `Auto` as `AUTO`, and a 751 every equation with four decimals,
-    which was 20 of the 26 settings that came out DIFFERENT between one and its
-    RDB. It is decided here and not in `sellib`, whose `compare_enum` keeps `Y`
-    and `y` apart on purpose: there the question is whether two values are the
-    same text, here it is whether someone has to look at the row.
+    spelling: `Auto` as `AUTO`. It is decided here and not in `sellib`, whose
+    `compare_enum` keeps `Y` and `y` apart on purpose: there the question is
+    whether two values are the same text, here it is whether someone has to
+    look at the row.
     """
     if kind in ("enum", "string") and len({t.strip().casefold() for t in texts}) == 1:
         return "só muda maiúscula/minúscula"
-    if kind == "logic" and len({_plain_numbers(t) for t in texts}) == 1:
-        return "mesmos números, com outras casas decimais"
     return None
 
 
@@ -239,7 +271,9 @@ def _compute_field_row(
     Downgrades applied here:
       - `slot` field with a diff -> DISPLACED (bit recorded at another spot)
       - diff only in VB### tokens -> VB_DIFF (Virtual Bits renumbering)
-      - diff only in letter case or in trailing zeros -> EQUIVALENT
+      - diff only in letter case -> EQUIVALENT
+    and one upgrade: the same numbers with other decimals -> EQUAL
+    (`_compare_cells`).
     """
     presents = [c for c in cells if c.present]
     if len(presents) < len(cells):
@@ -262,7 +296,7 @@ def _compute_field_row(
     saw_real_diff = False
     all_diffs_vb_only = True
     for c in presents[1:]:
-        r = compare(a_val, c.value, kind=kind, dialect=dialect)
+        r = _compare_cells(presents[0], c, kind, dialect)
         if r.verdict not in ("EQUAL", "EQUAL_LOGIC_DIFF_COMMENT"):
             saw_real_diff = True
             b_body = c.body or c.value
