@@ -65,6 +65,9 @@ def test_state_lists_the_stations_with_decisions(tmp_path):
     assert h.get("/state").json()["stations"] == []
     assert h.post("/decision", _decision(short)).status == 200
     assert h.get("/state").json()["stations"] == [STATION]
+    # Undoing the only decision leaves nothing to suggest.
+    assert h.post("/decision", _decision(short, decision=None)).status == 200
+    assert h.get("/state").json()["stations"] == []
 
 
 def test_approve_then_diff_then_undo(tmp_path):
@@ -150,11 +153,18 @@ def test_decision_refusals(tmp_path, make):
     assert DecisionStore(tmp_path / "decisions.json").stations() == []
 
 
-def test_a_store_that_cannot_write_answers_500(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("failure", "error"), [
+    pytest.param(OSError("disco cheio"), "Não foi possível gravar a decisão: disco cheio",
+                 id="cannot-write"),
+    # Anything else used to escape the route and drop the connection.
+    pytest.param(RuntimeError("estado inesperado"), "erro interno: estado inesperado",
+                 id="anything-else"),
+])
+def test_a_store_that_fails_answers_500(tmp_path, monkeypatch, failure, error):
     store = DecisionStore(tmp_path / "decisions.json")
 
     def refuse(*a, **kw):
-        raise OSError("disco cheio")
+        raise failure
 
     monkeypatch.setattr(store, "decide", refuse)
     h = build(build_settings_compare_handler, tmp_path, decisions=store)
@@ -164,4 +174,4 @@ def test_a_store_that_cannot_write_answers_500(tmp_path, monkeypatch):
     h.add_rdb(info)
     r = h.post("/decision", _decision(info.sha256[:12]))
     assert r.status == 500
-    assert r.json()["error"] == "Não foi possível gravar a decisão: disco cheio"
+    assert r.json()["error"] == error

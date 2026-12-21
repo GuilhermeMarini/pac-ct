@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -72,6 +73,74 @@ def test_a_file_of_the_wrong_shape_is_set_aside_too(tmp_path):
         aside = _set_aside(path)
         assert len(aside) == 1
         assert aside[0].read_text(encoding="utf-8") == text
+
+
+def test_a_file_that_is_not_utf8_is_set_aside_and_never_overwritten(tmp_path):
+    """Valid JSON saved as latin-1, as a hand edit on Windows can leave it.
+
+    `UnicodeDecodeError` is a `ValueError`, not an `OSError`: it used to
+    escape the first read with the store already marked loaded, so the next
+    call answered an empty store, nothing was set aside, and the first
+    decision overwrote the file.
+    """
+    path = tmp_path / "d.json"
+    raw = ('{"version": 1, "stations": {"se são joão": "SE São João"}, '
+           '"records": []}').encode("latin-1")
+    path.write_bytes(raw)
+    store = DecisionStore(path)
+    assert store.stations() == []
+    assert store.records(KEY) == []
+    aside = _set_aside(path)
+    assert len(aside) == 1
+    assert aside[0].read_bytes() == raw
+    store.decide(KEY, ROW, APPROVED, "SE Teste")
+    assert aside[0].read_bytes() == raw
+    assert _set_aside(path) == aside
+    assert DecisionStore(path).stations() == ["SE Teste"]
+
+
+def test_a_byte_order_mark_is_read_not_set_aside(tmp_path):
+    """Notepad saves UTF-8 with a BOM, and the content is still the file."""
+    path = tmp_path / "d.json"
+    DecisionStore(path).decide(KEY, ROW, APPROVED, "SE Teste")
+    path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes())
+    again = DecisionStore(path)
+    assert again.records(KEY) == [Record(APPROVED, ROW)]
+    assert _set_aside(path) == []
+
+
+def test_a_load_that_neither_read_nor_set_aside_is_tried_again(tmp_path, monkeypatch):
+    """Only a state the store can stay in marks it loaded: after a failure
+    that left the file unread and in place, the next call reads it."""
+    path = tmp_path / "d.json"
+    DecisionStore(path).decide(KEY, ROW, APPROVED, "SE Teste")
+    store = DecisionStore(path)
+    real = Path.read_bytes
+    failed = []
+
+    def once(self):
+        if not failed:
+            failed.append(self)
+            raise RuntimeError("falha inesperada")
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", once)
+    with pytest.raises(RuntimeError):
+        store.stations()
+    assert store.stations() == ["SE Teste"]
+    assert store.records(KEY) == [Record(APPROVED, ROW)]
+    assert _set_aside(path) == []
+
+
+def test_a_station_whose_decisions_were_all_undone_is_not_suggested(tmp_path):
+    path = tmp_path / "d.json"
+    store = DecisionStore(path)
+    other = ("se outra", *KEY[1:])
+    store.decide(KEY, ROW, APPROVED, "SE Teste")
+    store.decide(other, ROW, APPROVED, "SE Outra")
+    store.decide(KEY, ROW, None, "SE Teste")
+    assert store.stations() == ["SE Outra"]
+    assert DecisionStore(path).stations() == ["SE Outra"]
 
 
 def test_two_threads_deciding_at_once_lose_nothing(tmp_path):

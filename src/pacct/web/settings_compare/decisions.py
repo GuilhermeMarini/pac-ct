@@ -128,9 +128,14 @@ class DecisionStore:
             return list(self._records.get(key, ()))
 
     def stations(self) -> list[str]:
+        """The labels of the stations that still have a decision. A label
+        stays in the file once written, but a station whose decisions were
+        all undone is no longer one to suggest."""
         with self._lock:
             self._load()
-            return sorted(self._labels.values(), key=str.casefold)
+            live = {key[0] for key in self._records}
+            return sorted((label for k, label in self._labels.items() if k in live),
+                          key=str.casefold)
 
     def decide(
         self, key: FieldKey, row: frozenset[Cell], decision: str | None,
@@ -160,22 +165,35 @@ class DecisionStore:
     # -- file ---------------------------------------------------------------
 
     def _load(self) -> None:
+        """Read the file once.
+
+        `_loaded` is set only on the way out of a state the store can stay in:
+        loaded, no file, or the file set aside (or read-only when it could not
+        be). Anything else raises with `_loaded` still False, so the next call
+        tries again and no decision is saved over a file nobody read.
+        """
         if self._loaded:
             return
-        self._loaded = True
         try:
-            text = self._path.read_text(encoding="utf-8")
+            raw = self._path.read_bytes()
         except FileNotFoundError:
+            self._loaded = True
             return
         except OSError as exc:
             self._set_aside(exc)
+            self._loaded = True
             return
         try:
-            records, labels = self._parse(json.loads(text))
-        except (ValueError, TypeError, KeyError) as exc:
+            # Decoding belongs here and not with the read: a file that is not
+            # UTF-8 raises `UnicodeDecodeError`, a `ValueError`. `utf-8-sig`
+            # takes Notepad's byte-order mark as what it is, not as damage.
+            records, labels = self._parse(json.loads(raw.decode("utf-8-sig")))
+        except Exception as exc:
             self._set_aside(exc)
+            self._loaded = True
             return
         self._records, self._labels = records, labels
+        self._loaded = True
 
     @staticmethod
     def _parse(doc: object) -> tuple[dict[FieldKey, list[Record]], dict[str, str]]:
@@ -204,15 +222,19 @@ class DecisionStore:
         while target.exists():
             n += 1
             target = self._path.with_name(f"{self._path.name}.corrupt-{stamp}-{n}")
+        try:
+            os.replace(self._path, target)
+        except OSError as err:
+            self._log.warning(
+                "decisions file %s unreadable (%s) and could not be set aside (%s); "
+                "starting empty and read-only", self._path, exc, err,
+            )
+            self._readonly = True
+            return
         self._log.warning(
             "decisions file %s unreadable (%s); set aside as %s and starting empty",
             self._path, exc, target.name,
         )
-        try:
-            os.replace(self._path, target)
-        except OSError as err:
-            self._log.warning("could not set %s aside: %s", self._path, err)
-            self._readonly = True
 
     def _save(self, records: dict[FieldKey, list[Record]], labels: dict[str, str]) -> None:
         out = []

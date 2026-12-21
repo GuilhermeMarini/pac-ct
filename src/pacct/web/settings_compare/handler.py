@@ -226,6 +226,11 @@ def build_settings_compare_handler(logger: logging.Logger, sessions,
                 logger.exception("[settings-compare] erro gravando decisão")
                 self._send_json(500, {"error": f"Não foi possível gravar a decisão: {e}"})
                 return
+            except Exception as e:
+                # As `/diff` does: an answer, rather than a dropped connection.
+                logger.exception("[settings-compare] erro decidindo")
+                self._send_json(500, {"error": f"erro interno: {e}"})
+                return
             self._send_json(400 if "error" in out else 200, out)
 
         def do_GET(self):
