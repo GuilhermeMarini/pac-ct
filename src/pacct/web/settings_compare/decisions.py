@@ -1,6 +1,7 @@
 """When is a difference in the settings comparator still approved?
 
-The rules, and nothing else: no I/O, no HTTP. A reviewer approves or rejects
+The rules (no I/O, no HTTP) come first, then `DecisionStore`, the file that
+keeps them. A reviewer approves or rejects
 a *row* of the comparison, and the decision has to survive the next reading
 of the same relays without ever vouching for something nobody looked at.
 The reasoning is in docs/superpowers/specs/2026-12-20-aprovar-diferencas-design.md,
@@ -20,8 +21,16 @@ plus the exact value, and applies by subset:
 
 from __future__ import annotations
 
+import json
+import logging
+import os
+import threading
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
+
+from pacct.paths import SETTINGS_DECISIONS_FILE, atomic_write_text
 
 APPROVED = "approved"
 REJECTED = "rejected"
@@ -79,3 +88,141 @@ def apply_decision(
     if decision is not None:
         kept.append(Record(decision, row))
     return kept
+
+
+_VERSION = 1
+_LOG = logging.getLogger(__name__)
+
+
+def _cell_order(cell: Cell) -> tuple[str, bool, str]:
+    # None (the relay lacks the field) sorts before every string.
+    return (cell[0], cell[1] is not None, cell[1] or "")
+
+
+class DecisionStore:
+    """The decisions of every visitor, in one JSON file.
+
+    Format: {"version": 1, "stations": {station_key: label},
+    "records": [{"station", "family", "group", "variable", "field",
+    "decision", "cells": [[relay, value_or_null], ...]}]}
+
+    Nothing is read until first use. A file that cannot be read is renamed
+    aside (`<name>.corrupt-<time>`) and the store starts empty: a bad file
+    must neither stop a comparison nor be overwritten, losing what was in it.
+    """
+
+    def __init__(self, path: Path, logger: logging.Logger | None = None) -> None:
+        self._path = path
+        self._log = logger or _LOG
+        self._lock = threading.Lock()
+        self._loaded = False
+        self._records: dict[FieldKey, list[Record]] = {}
+        self._labels: dict[str, str] = {}
+
+    def records(self, key: FieldKey) -> list[Record]:
+        with self._lock:
+            self._load()
+            return list(self._records.get(key, ()))
+
+    def stations(self) -> list[str]:
+        with self._lock:
+            self._load()
+            return sorted(self._labels.values(), key=str.casefold)
+
+    def decide(
+        self, key: FieldKey, row: frozenset[Cell], decision: str | None,
+        station_label: str,
+    ) -> Review:
+        with self._lock:
+            self._load()
+            new = apply_decision(self._records.get(key, ()), row, decision)
+            if new:
+                self._records[key] = new
+            else:
+                self._records.pop(key, None)
+            if decision is not None:
+                self._labels.setdefault(key[0], station_label.strip())
+            self._save()
+            return review_of(new, row)
+
+    # -- file ---------------------------------------------------------------
+
+    def _load(self) -> None:
+        if self._loaded:
+            return
+        self._loaded = True
+        try:
+            text = self._path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            self._set_aside(exc)
+            return
+        try:
+            records, labels = self._parse(json.loads(text))
+        except (ValueError, TypeError, KeyError) as exc:
+            self._set_aside(exc)
+            return
+        self._records, self._labels = records, labels
+
+    @staticmethod
+    def _parse(doc: object) -> tuple[dict[FieldKey, list[Record]], dict[str, str]]:
+        if not isinstance(doc, dict) or doc.get("version") != _VERSION:
+            raise ValueError("unexpected shape or version")
+        labels = doc["stations"]
+        if not isinstance(labels, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in labels.items()
+        ):
+            raise ValueError("bad stations")
+        records: dict[FieldKey, list[Record]] = {}
+        for item in doc["records"]:
+            parts = [item[f] for f in ("station", "family", "group", "variable", "field")]
+            decision = item["decision"]
+            if decision not in (APPROVED, REJECTED) or not all(isinstance(p, str) for p in parts):
+                raise ValueError("bad record")
+            key: FieldKey = (parts[0], parts[1], parts[2], parts[3], parts[4])
+            cells = frozenset((str(n), None if v is None else str(v)) for n, v in item["cells"])
+            records.setdefault(key, []).append(Record(decision, cells))
+        return records, dict(labels)
+
+    def _set_aside(self, exc: Exception) -> None:
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        target = self._path.with_name(f"{self._path.name}.corrupt-{stamp}")
+        n = 0
+        while target.exists():
+            n += 1
+            target = self._path.with_name(f"{self._path.name}.corrupt-{stamp}-{n}")
+        self._log.warning(
+            "decisions file %s unreadable (%s); set aside as %s and starting empty",
+            self._path, exc, target.name,
+        )
+        try:
+            os.replace(self._path, target)
+        except OSError as err:
+            self._log.warning("could not set %s aside: %s", self._path, err)
+
+    def _save(self) -> None:
+        out = []
+        for (station, family, group, variable, field), recs in sorted(self._records.items(), key=lambda kv: kv[0]):
+            for r in recs:
+                out.append({
+                    "station": station, "family": family, "group": group,
+                    "variable": variable, "field": field, "decision": r.decision,
+                    "cells": [list(c) for c in sorted(r.cells, key=_cell_order)],
+                })
+        doc = {"version": _VERSION, "stations": self._labels, "records": out}
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(self._path, json.dumps(doc, ensure_ascii=False, indent=1))
+
+
+_default: DecisionStore | None = None
+_default_lock = threading.Lock()
+
+
+def default_store() -> DecisionStore:
+    """The process-wide store: decisions are shared by every visitor."""
+    global _default
+    with _default_lock:
+        if _default is None:
+            _default = DecisionStore(SETTINGS_DECISIONS_FILE)
+        return _default
