@@ -324,9 +324,13 @@ def _compute_field_row(
 def collect_variables(
     models: list[tuple[str, RelayModel]],   # (relay_key, RelayModel)
     group_key: str,
+    only: str | None = None,
 ) -> list[VariableRow]:
     """Union of the variables present in the N relays for the given group,
-    building one `VariableRow` per name with comparative `FieldRow`s."""
+    building one `VariableRow` per name with comparative `FieldRow`s.
+
+    With `only`, just that variable, or nothing when no relay declares it:
+    a decision on one row has no reason to compare the whole group."""
     # Index variables by (relay_key) -> dict[var_name -> Variable]
     per_relay: list[tuple[str, dict[str, Variable], RelayModel]] = []
     for relay_key, model in models:
@@ -337,7 +341,8 @@ def collect_variables(
             model,
         ))
 
-    all_var_names = sorted({n for _, vs, _ in per_relay for n in vs.keys()})
+    all_var_names = sorted({n for _, vs, _ in per_relay for n in vs.keys()
+                            if only is None or n == only})
 
     dialect = models[0][1].dialect if models else "keyword"
     rows: list[VariableRow] = []

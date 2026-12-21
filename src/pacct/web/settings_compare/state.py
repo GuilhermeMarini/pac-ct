@@ -25,6 +25,16 @@ from sellib.selogic.catalog import (
 from sellib.selogic.model import RelayModel, normalize_relay
 
 from pacct.web.settings_compare import model
+from pacct.web.settings_compare.decisions import (
+    APPROVED,
+    REJECTED,
+    Cell,
+    DecisionStore,
+    FieldKey,
+    Review,
+    review_of,
+    station_key,
+)
 from pacct.web.settings_compare.online import Reading
 
 
@@ -36,6 +46,10 @@ class OnlineSource:
     model: str          # "487E-5"
     rid: str
     matches: bool       # same model and RID as the file's relay
+    # The groups the reading got only in part: read, with lines it could not
+    # make out. A setting missing from one of them is a gap in the reading,
+    # not a fact about the relay.
+    partial: tuple[str, ...] = ()
 
 
 @dataclass
@@ -185,7 +199,9 @@ def reading_status(st: SettingsCompareState, lock, reading: Reading) -> dict:
         if not known:
             register_online(st, lock, key, reading.extract_dir, OnlineSource(
                 ip=snap["ip"], read_at=snap["read_at"], model=snap["found"]["model"],
-                rid=snap["found"]["rid"], matches=snap["matches"]))
+                rid=snap["found"]["rid"], matches=snap["matches"],
+                partial=tuple(row["key"] for row in snap["rows"]
+                              if row["state"] == "ok" and row["note"])))
     return {**snap, "key": key}
 
 
@@ -252,18 +268,26 @@ def list_groups_for_relays(
     return fam, out
 
 
-def compute_diff_payload(
-    st: SettingsCompareState, lock,
-    relay_refs: list[dict],                # [{rdb_key, relay_name}]
-    group_keys: list[str],
-    on_progress=None,
-) -> dict:
-    """Run the full diff and return a JSON-serialisable payload.
+# -----------------------------------------------------------------------------
+# The diff, and the decisions on it
+# -----------------------------------------------------------------------------
 
-    `on_progress(feitos, total, etapa)` feeds the client's bar: normalising
-    each relay's settings is the expensive part, and there are up to 5 relays
-    per comparison.
-    """
+@dataclass(frozen=True)
+class _DiffContext:
+    """What judging one row needs besides the row: `/diff` and `decide` build a
+    variable's payload from the same one, so no rule has a second copy."""
+    family: Family
+    station: str                        # the station KEY; "" is no station
+    rdb_filenames: dict[str, str]       # rdb_key -> the name shown
+    online: dict[str, OnlineSource]     # rdb_key -> the relay read over MMS
+    decisions: DecisionStore | None
+
+
+def _open_diff(
+    st: SettingsCompareState, lock, relay_refs: list[dict], station: str,
+    decisions: DecisionStore | None, on_progress=None,
+) -> tuple[list[tuple[str, RelayModel]], _DiffContext] | str:
+    """The comparison's normalised relays and its context, or why there is none."""
     models: list[tuple[str, RelayModel]] = []
     for i, ref in enumerate(relay_refs):
         rdb_key = ref["rdb_key"]
@@ -272,15 +296,14 @@ def compute_diff_payload(
             on_progress(i, len(relay_refs) or 1, f"Lendo ajustes: {relay_name}")
         m = _get_or_normalize_relay(st, lock, rdb_key, relay_name)
         if m is None:
-            return {"error": f"rele nao encontrado: {rdb_key}/{relay_name}"}
+            return f"rele nao encontrado: {rdb_key}/{relay_name}"
         key = f"{rdb_key}|{relay_name}"
         models.append((key, m))
 
     # Common family (should already have been validated in the UI)
     fams = {m.family for _, m in models}
     if len(fams) != 1:
-        return {"error": "selecao de reles cruza familias diferentes"}
-    fam = next(iter(fams))
+        return "selecao de reles cruza familias diferentes"
 
     # Fill rdb_filename in the cells -- we need the RDB info
     with lock:
@@ -290,57 +313,158 @@ def compute_diff_payload(
         }
         online = {ref["rdb_key"]: st.online[ref["rdb_key"]]
                   for ref in relay_refs if ref["rdb_key"] in st.online}
+    return models, _DiffContext(
+        family=next(iter(fams)), station=station_key(station),
+        rdb_filenames=rdb_filenames, online=online, decisions=decisions)
 
-    def _sided(fr: model.FieldRow) -> str:
-        """MISSING says one side does not have it; with the device on one of
-        the sides, which one it is is the whole question."""
-        if fr.verdict != "MISSING" or len(online) != 1:
-            return fr.verdict
-        on_relay = any(c.present and c.relay.split("|")[0] in online for c in fr.cells)
-        return "ONLY_ONLINE" if on_relay else "ONLY_FILE"
 
-    def _worst(vr: model.VariableRow) -> str:
-        """Between files a missing field outranks a different one. Here it must
-        not: the one-sided settings are left out of a tab's number and have a
-        filter of their own, and would take the difference with them."""
-        if vr.worst_verdict != "MISSING" or len(online) != 1:
-            return vr.worst_verdict
-        both = [fr for fr in vr.fields if fr.verdict not in ("MISSING", "EQUAL")]
-        if both:
-            return max(both, key=lambda fr: model.verdict_severity(fr.verdict)).verdict
-        return next(_sided(fr) for fr in vr.fields if fr.verdict == "MISSING")
+def _sided(ctx: _DiffContext, fr: model.FieldRow) -> str:
+    """MISSING says one side does not have it; with the device on one of
+    the sides, which one it is is the whole question."""
+    if fr.verdict != "MISSING" or len(ctx.online) != 1:
+        return fr.verdict
+    on_relay = any(c.present and c.relay.split("|")[0] in ctx.online for c in fr.cells)
+    return "ONLY_ONLINE" if on_relay else "ONLY_FILE"
 
-    def _var_payload(vr: model.VariableRow) -> dict:
-        return {
-            "name": vr.name,
-            "var_kind": vr.var_kind,
-            "worst_verdict": _worst(vr),
-            "fields": [
-                {
-                    "name": fr.field_name,
-                    "kind": fr.kind,
-                    "verdict": _sided(fr),
-                    "note": fr.note if _sided(fr) == fr.verdict else None,
-                    "cells": [
-                        {
-                            "relay": c.relay,
-                            "label": c.label,
-                            "rdb_filename": rdb_filenames.get(
-                                c.relay.split("|")[0], ""
-                            ),
-                            "value": c.value,
-                            "body": c.body,
-                            "comment": c.comment,
-                            "source_file": c.source_file,
-                            "source_lineno": c.source_lineno,
-                            "present": c.present,
-                        }
-                        for c in fr.cells
-                    ],
-                }
-                for fr in vr.fields
-            ],
-        }
+
+def _worst(ctx: _DiffContext, fields: list[model.FieldRow]) -> str:
+    """The worst verdict of `fields` as `model` ranks them, EQUAL for none.
+
+    Between files a missing field outranks a different one. Here it must
+    not: the one-sided settings are left out of a tab's number and have a
+    filter of their own, and would take the difference with them."""
+    worst = max((fr.verdict for fr in fields), key=model.verdict_severity,
+                default="EQUAL")
+    if worst != "MISSING" or len(ctx.online) != 1:
+        return worst
+    both = [fr for fr in fields if fr.verdict not in ("MISSING", "EQUAL")]
+    if both:
+        return max(both, key=lambda fr: model.verdict_severity(fr.verdict)).verdict
+    return next(_sided(ctx, fr) for fr in fields if fr.verdict == "MISSING")
+
+
+def _cell(c: model.CellPayload) -> Cell:
+    return (c.label, c.value if c.present else None)
+
+
+def _row(fr: model.FieldRow) -> frozenset[Cell]:
+    """What a decision is about: each relay's name and the value it has."""
+    return frozenset(_cell(c) for c in fr.cells)
+
+
+def _field_key(ctx: _DiffContext, group: str, variable: str,
+               fr: model.FieldRow) -> FieldKey:
+    return (ctx.station, ctx.family, group, variable, fr.field_name)
+
+
+def _decidable(ctx: _DiffContext, group: str, fr: model.FieldRow) -> bool:
+    """Whether a decision on the row would record what somebody reviewed.
+
+    Not with nothing to decide or no station to keep it under. Not with the
+    device read being another relay: both columns carry the file relay's
+    name, so its values would be recorded as that relay's. And not for a
+    setting only the file has, in a group the reading got only in part: that
+    is a gap in the reading, not the relay lacking the setting.
+    """
+    sided = _sided(ctx, fr)
+    if sided == "EQUAL" or not ctx.station:
+        return False
+    if not all(src.matches for src in ctx.online.values()):
+        return False
+    return not (sided == "ONLY_FILE"
+                and any(group in src.partial for src in ctx.online.values()))
+
+
+def _review(ctx: _DiffContext, group: str, variable: str,
+            fr: model.FieldRow) -> Review | None:
+    """The row's review, or None when it cannot be decided. With no store
+    nothing can be recorded, so nothing is decidable either."""
+    if ctx.decisions is None or not _decidable(ctx, group, fr):
+        return None
+    return review_of(ctx.decisions.records(_field_key(ctx, group, variable, fr)),
+                     _row(fr))
+
+
+def _status(ctx: _DiffContext, fields: list[model.FieldRow],
+            reviews: list[Review | None]) -> str:
+    """REJECTED when a field is; APPROVED when one is and none is left to
+    review; otherwise the worst verdict of the fields still to review, which
+    with no decisions at all is `worst_verdict`."""
+    decided = [rv.status if rv is not None else None for rv in reviews]
+    if REJECTED in decided:
+        return "REJECTED"
+    pending = [fr for fr, d in zip(fields, decided, strict=True)
+               if fr.verdict != "EQUAL" and d is None]
+    if not pending and APPROVED in decided:
+        return "APPROVED"
+    return _worst(ctx, pending)
+
+
+def _field_payload(ctx: _DiffContext, fr: model.FieldRow,
+                   rv: Review | None) -> dict:
+    sided = _sided(ctx, fr)
+    return {
+        "name": fr.field_name,
+        "kind": fr.kind,
+        "verdict": sided,
+        "note": fr.note if sided == fr.verdict else None,
+        "review": rv.status if rv is not None else None,
+        "reviewed": ([c.relay for c in fr.cells if _cell(c) in rv.reviewed]
+                     if rv is not None else []),
+        "decidable": rv is not None,
+        "cells": [
+            {
+                "relay": c.relay,
+                "label": c.label,
+                "rdb_filename": ctx.rdb_filenames.get(c.relay.split("|")[0], ""),
+                "value": c.value,
+                "body": c.body,
+                "comment": c.comment,
+                "source_file": c.source_file,
+                "source_lineno": c.source_lineno,
+                "present": c.present,
+            }
+            for c in fr.cells
+        ],
+    }
+
+
+def _var_payload(ctx: _DiffContext, group: str, vr: model.VariableRow) -> dict:
+    reviews = [_review(ctx, group, vr.name, fr) for fr in vr.fields]
+    return {
+        "name": vr.name,
+        "var_kind": vr.var_kind,
+        "worst_verdict": _worst(ctx, vr.fields),
+        "status": _status(ctx, vr.fields, reviews),
+        "fields": [_field_payload(ctx, fr, rv)
+                   for fr, rv in zip(vr.fields, reviews, strict=True)],
+    }
+
+
+def compute_diff_payload(
+    st: SettingsCompareState, lock,
+    relay_refs: list[dict],                # [{rdb_key, relay_name}]
+    group_keys: list[str],
+    on_progress=None,
+    *,
+    decisions: DecisionStore | None = None,
+    station: str = "",
+) -> dict:
+    """Run the full diff and return a JSON-serialisable payload.
+
+    `on_progress(feitos, total, etapa)` feeds the client's bar: normalising
+    each relay's settings is the expensive part, and there are up to 5 relays
+    per comparison.
+
+    Each field says how it stands with the decisions kept under `station`
+    (`review`, `reviewed`, `decidable`) and each variable its `status`. With
+    no station, or no store to keep a decision in, nothing is decidable.
+    """
+    opened = _open_diff(st, lock, relay_refs, station, decisions, on_progress)
+    if isinstance(opened, str):
+        return {"error": opened}
+    models, ctx = opened
+    fam = ctx.family
 
     groups_out = []
     for gk in group_keys:
@@ -361,7 +485,7 @@ def compute_diff_payload(
                 {
                     "key": sec.key,
                     "label": sec.label,
-                    "variables": [_var_payload(vr) for vr in buckets[sec.key]],
+                    "variables": [_var_payload(ctx, gk, vr) for vr in buckets[sec.key]],
                 }
                 for sec in ordered_sections
                 if buckets[sec.key]
@@ -370,7 +494,7 @@ def compute_diff_payload(
             sections_out = [{
                 "key": "_default",
                 "label": "",
-                "variables": [_var_payload(vr) for vr in rows],
+                "variables": [_var_payload(ctx, gk, vr) for vr in rows],
             }]
 
         groups_out.append({"key": gk, "sections": sections_out})
@@ -379,18 +503,56 @@ def compute_diff_payload(
     catalog = {g.key: g.label for g in groups_for_family(fam)}
     return {
         "family": fam,
+        "station": station.strip() if ctx.station else None,
         "dialect": models[0][1].dialect,
         "relays": [
             {
                 "key": k,
                 "label": m.relay_name,
                 "relaytype": m.relaytype,
-                "rdb_filename": rdb_filenames.get(k.split("|")[0], ""),
-                "online": (asdict(online[k.split("|")[0]])
-                           if k.split("|")[0] in online else None),
+                "rdb_filename": ctx.rdb_filenames.get(k.split("|")[0], ""),
+                "online": (asdict(ctx.online[k.split("|")[0]])
+                           if k.split("|")[0] in ctx.online else None),
             }
             for k, m in models
         ],
         "group_labels": catalog,
         "groups": groups_out,
     }
+
+
+def decide(
+    st: SettingsCompareState, lock, decisions: DecisionStore, *,
+    station: str, relay_refs: list[dict], group: str, variable: str,
+    field: str, decision: object,
+) -> dict:
+    """Approve, reject or (None) clear the decision on one field.
+
+    Answers `{"variable": ...}` exactly as `/diff` now builds it, or
+    `{"error": ...}` for a request that cannot be recorded. The values decided
+    on are read here, never taken from the page. A store that cannot write
+    raises `OSError`: that is the server failing, not the request.
+    """
+    if not station_key(station):
+        return {"error": "Informe a subestação"}
+    if decision is not None and not (isinstance(decision, str)
+                                     and decision in (APPROVED, REJECTED)):
+        return {"error": "decisão inválida"}
+    opened = _open_diff(st, lock, relay_refs, station, decisions)
+    if isinstance(opened, str):
+        return {"error": opened}
+    models, ctx = opened
+    rows = model.collect_variables(models, group, only=variable)
+    if not rows:
+        return {"error": "variável não encontrada"}
+    vr = rows[0]
+    fr = next((f for f in vr.fields if f.field_name == field), None)
+    if fr is None:
+        return {"error": "campo não encontrado"}
+    if fr.verdict == "EQUAL":
+        return {"error": "nada a decidir"}
+    if not _decidable(ctx, group, fr):
+        return {"error": "esta linha não pode ser decidida"}
+    decisions.decide(_field_key(ctx, group, vr.name, fr), _row(fr), decision,
+                     station_label=station)
+    return {"variable": _var_payload(ctx, group, vr)}

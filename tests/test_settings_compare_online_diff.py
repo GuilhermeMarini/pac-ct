@@ -151,4 +151,5 @@ def test_the_online_column_carries_where_and_when_it_was_read(tmp_path):
     relays = _payload(tmp_path, [_S1_FILE, _S1_RELAY], "S1", online=True)["relays"]
     assert relays[0]["online"] is None
     assert relays[1]["online"] == {"ip": "192.0.2.25", "read_at": "14:32",
-                                   "model": "411L", "rid": "LT1", "matches": True}
+                                   "model": "411L", "rid": "LT1", "matches": True,
+                                   "partial": ()}
