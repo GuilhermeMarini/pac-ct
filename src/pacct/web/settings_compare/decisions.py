@@ -118,6 +118,9 @@ class DecisionStore:
         self._loaded = False
         self._records: dict[FieldKey, list[Record]] = {}
         self._labels: dict[str, str] = {}
+        # Set when an unreadable file could not be moved aside: reads keep
+        # working on an empty store, but writing would destroy that file.
+        self._readonly = False
 
     def records(self, key: FieldKey) -> list[Record]:
         with self._lock:
@@ -135,14 +138,23 @@ class DecisionStore:
     ) -> Review:
         with self._lock:
             self._load()
+            if self._readonly:
+                raise OSError(
+                    f"{self._path} está ilegível e não pôde ser posto de lado; "
+                    "decisão não gravada"
+                )
             new = apply_decision(self._records.get(key, ()), row, decision)
+            records = dict(self._records)
             if new:
-                self._records[key] = new
+                records[key] = new
             else:
-                self._records.pop(key, None)
+                records.pop(key, None)
+            labels = dict(self._labels)
             if decision is not None:
-                self._labels.setdefault(key[0], station_label.strip())
-            self._save()
+                labels.setdefault(key[0], station_label.strip())
+            # Save first, swap in after: a failed save leaves memory as it was.
+            self._save(records, labels)
+            self._records, self._labels = records, labels
             return review_of(new, row)
 
     # -- file ---------------------------------------------------------------
@@ -200,17 +212,18 @@ class DecisionStore:
             os.replace(self._path, target)
         except OSError as err:
             self._log.warning("could not set %s aside: %s", self._path, err)
+            self._readonly = True
 
-    def _save(self) -> None:
+    def _save(self, records: dict[FieldKey, list[Record]], labels: dict[str, str]) -> None:
         out = []
-        for (station, family, group, variable, field), recs in sorted(self._records.items(), key=lambda kv: kv[0]):
+        for (station, family, group, variable, field), recs in sorted(records.items(), key=lambda kv: kv[0]):
             for r in recs:
                 out.append({
                     "station": station, "family": family, "group": group,
                     "variable": variable, "field": field, "decision": r.decision,
                     "cells": [list(c) for c in sorted(r.cells, key=_cell_order)],
                 })
-        doc = {"version": _VERSION, "stations": self._labels, "records": out}
+        doc = {"version": _VERSION, "stations": labels, "records": out}
         self._path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_text(self._path, json.dumps(doc, ensure_ascii=False, indent=1))
 

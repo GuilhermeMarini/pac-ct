@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import threading
 
+import pytest
+
 from pacct.web.settings_compare.decisions import (
     APPROVED,
     DecisionStore,
@@ -87,3 +89,35 @@ def test_two_threads_deciding_at_once_lose_nothing(tmp_path):
         t.join()
     reloaded = DecisionStore(path)
     assert all(len(reloaded.records(k)) == 1 for k in keys)
+
+
+def test_an_unreadable_file_that_cannot_be_set_aside_is_never_overwritten(tmp_path, monkeypatch):
+    path = tmp_path / "d.json"
+    path.write_text("{nao e json", encoding="utf-8")
+
+    def fail(*a, **k):
+        raise OSError("read-only")
+
+    monkeypatch.setattr("pacct.web.settings_compare.decisions.os.replace", fail)
+    store = DecisionStore(path)
+    assert store.records(KEY) == []
+    assert store.stations() == []
+    with pytest.raises(OSError):
+        store.decide(KEY, ROW, APPROVED, "SE Teste")
+    assert path.read_text(encoding="utf-8") == "{nao e json"
+    assert store.records(KEY) == []
+
+
+def test_a_failed_save_leaves_memory_as_it_was(tmp_path, monkeypatch):
+    store = DecisionStore(tmp_path / "d.json")
+    other = frozenset({("A", "1")})
+    store.decide(KEY, other, APPROVED, "SE Teste")
+
+    def fail(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("pacct.web.settings_compare.decisions.atomic_write_text", fail)
+    with pytest.raises(OSError):
+        store.decide(KEY, ROW, APPROVED, "Outra")
+    assert store.records(KEY) == [Record(APPROVED, other)]
+    assert store.stations() == ["SE Teste"]
