@@ -104,6 +104,11 @@ CACHE_DIR: Path = DATA_ROOT / "cache"
 # -- unlike cache/sessions/, which is wiped at start-up.
 RDB_CACHE_DIR: Path = CACHE_DIR / "rdb"
 
+# The settings comparator's approve/reject decisions. They live in cache/ beside
+# the GLV notes, for the same reason: they are the server's, shared by every
+# visitor, and must survive a restart (unlike cache/sessions/).
+SETTINGS_DECISIONS_FILE: Path = CACHE_DIR / "settings_compare_decisions.json"
+
 # The GLV's HTML templates. Real .html files rather than strings in a .py,
 # because ~1,400 of their 2,500 lines are JavaScript: this way an editor
 # colours them and a linter can see them. The substitution mechanism

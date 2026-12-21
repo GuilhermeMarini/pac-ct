@@ -14,6 +14,7 @@ import time
 import pytest
 
 from pacct.web.settings_compare import build_settings_compare_handler
+from pacct.web.settings_compare.decisions import DecisionStore
 from tests.fake_file_relay import relay_411l, settings_file
 from tests.web_harness import build, fake_rdb
 
@@ -36,7 +37,8 @@ _SCD = """<?xml version="1.0"?>
 class _Tool:
     def __init__(self, tmp_path, relay=None, files=None):
         self.relay = relay or relay_411l()
-        self.h = build(build_settings_compare_handler, tmp_path, make_client=self._client)
+        self.h = build(build_settings_compare_handler, tmp_path, make_client=self._client,
+                       decisions=DecisionStore(tmp_path / "decisions.json"))
         self.gate: threading.Event | None = None     # holds whoever goes to IP
         self.asked: list[str] = []
         info = fake_rdb(tmp_path, {NAME: files or _FILE, "RTAC": {}},
@@ -281,3 +283,19 @@ def test_another_visitors_reading_does_not_exist(tool):
     assert tool.h.post("/online/cancel", {"id": reading_id}, session=other).status == 404
     assert tool.status("nao-existe").status == 404
     assert tool.h.get("/online/status").status == 404
+
+
+def test_another_relay_read_online_cannot_be_decided(tmp_path):
+    t = _Tool(tmp_path, relay=relay_411l(rid="OUTRO"))
+    snap = t.read("L2", accept_mismatch=True)
+    assert snap["state"] == "done" and snap["matches"] is False
+    relays = [t.ref, {"rdb_key": snap["key"], "relay_name": NAME}]
+    diff = t.h.post("/diff", {"relays": relays, "groups": ["L2"],
+                              "station": "SE Teste"}).json()
+    variable = diff["groups"][0]["sections"][0]["variables"][0]
+    assert variable["name"] == "PLT01S"
+    r = t.h.post("/decision", {"station": "SE Teste", "relays": relays,
+                               "group": "L2", "variable": "PLT01S",
+                               "field": variable["fields"][0]["name"],
+                               "decision": "approved"})
+    assert r.status == 400
