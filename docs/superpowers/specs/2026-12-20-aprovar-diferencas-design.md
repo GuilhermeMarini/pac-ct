@@ -222,16 +222,22 @@ Clicking **Aprovar** or **Rejeitar** on a row with cells `C`:
    `C ⊆ R`, and rejected records with `R ⊆ C`.
 2. Add `(key, decision, C)`.
 
-Records strictly inside `C` (`R ⊂ C`) are **never** removed by a click on a
-larger row. Each one is a separate review of a smaller comparison:
+**Approved** records strictly inside `C` (`R ⊂ C`) are **kept** by a click on
+a larger row. Each one is a separate review of a smaller comparison:
 
 - approving A/B and then rejecting A/B/C leaves A/B approved;
 - undoing A/B/C leaves the earlier A/B review in place;
 - the ✓ marks on A and B keep showing in any other larger comparison.
 
+A rejected record inside `C` is not kept: it governs the row (rule 1), so
+rejecting A/B and then approving A/B/C replaces the rejection.
+
 The file holds one record per review, plus any later review that superseded
-it. *(Builder-check call: an earlier draft pruned subsumed records, which made
-the result depend on the order of clicks.)*
+it. For decisions that do not conflict, the result does not depend on the
+order of clicks. Two decisions conflict when one governs the other's row
+(approving A/B/C and rejecting A/B, in either order), and then the last one
+wins. *(Builder-check call: an earlier draft pruned subsumed records, which
+made the result depend on the order of clicks even without a conflict.)*
 
 **Undo** (clicking the pressed button again) removes every record that governs
 the row. This reaches outside the current view, deliberately: undoing, in an A/B
@@ -380,7 +386,8 @@ filtering and counting.
   - approve A/B, then reject A/B/C: A/B stays APPROVED;
   - undo removes exactly the governing records, and A/B survives undoing
     A/B/C;
-  - the result does not depend on the order of clicks.
+  - for decisions that do not conflict, the result does not depend on the
+    order of clicks.
 - **Station tests:**
   - a decision made under station S1 does not apply under S2, with the same
     relays and values;

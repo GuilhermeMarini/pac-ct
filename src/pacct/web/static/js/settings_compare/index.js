@@ -430,7 +430,8 @@
     if (!resp.ok) return (resp.data && resp.data.error) || String(resp.status);
     if (resp.data.error) return resp.data.error;
     S.diff = resp.data;
-    S.diffRefs = relays;
+    // Uma copia: `S.selectedRelays` muda no lugar quando se marca outro rele.
+    S.diffRefs = [...relays];
     setStatus(note);
     S.activeTab = (S.diff.groups[0] || {}).key || null;
     S.relayOrder = S.diff.relays.map(r => r.key);
@@ -655,7 +656,7 @@
       const dcStr = dc > 0 ? `<span class="stat">${dc}</span>` : '';
       tab.title = label + (dc > 0 ? ` - ${dc} diff` : '')
         + (oneSided > 0 ? ` - ${oneSided} só de um lado` : '')
-        + (rejected > 0 ? ` - ${rejected} rejeitados` : '');
+        + (rejected > 0 ? ` - ${plural(rejected, 'rejeitado', 'rejeitados')}` : '');
       tab.innerHTML = `<span class="k">${escapeHtml(g.key)}</span>`
         + `<span class="lbl">${escapeHtml(label)}</span>${dcStr}`;
       tab.addEventListener('click', () => {
@@ -991,17 +992,30 @@
   }
 
   // Por que a coluna pode estar sem botoes: o servidor decide `decidable`, a
-  // pagina so' explica a falta.
-  function auditTitle() {
+  // pagina so' explica a falta. Por que a tabela inteira esta sem eles, ou ''.
+  function auditBlocked() {
     if (!S.diff.station) return 'Informe a subestação no passo 1 para aprovar ou rejeitar';
     if (S.diff.relays.some((r) => r.online && !r.online.matches)) {
       return 'O relé online não é o do arquivo: não dá para aprovar nem rejeitar';
     }
-    return 'Aprovar ou rejeitar cada diferença';
+    return '';
   }
 
+  function auditTitle() {
+    return auditBlocked() || 'Aprovar ou rejeitar cada diferença';
+  }
+
+  // Uma diferenca sem botoes numa tabela que os tem: com a tabela inteira
+  // liberada, o unico caso e' o que so' o arquivo tem num grupo que o rele nao
+  // leu por inteiro.
+  const NOT_READ_WHOLE = 'O relé não leu este grupo por inteiro: a falta deste ajuste '
+    + 'pode ser da leitura, e não do relé. Não dá para aprovar nem rejeitar.';
+
   function auditCell(group, variable, fr) {
-    if (!fr.decidable) return '<td class="audit-cell"></td>';
+    if (!fr.decidable) {
+      return fr.verdict === 'EQUAL' || auditBlocked() ? '<td class="audit-cell"></td>'
+        : `<td class="audit-cell" title="${escapeHtml(NOT_READ_WHOLE)}"></td>`;
+    }
     const at = `data-group="${escapeHtml(group)}" data-variable="${escapeHtml(variable)}" data-field="${escapeHtml(fr.name)}"`;
     const btn = (decision, cls, mark, title) =>
       `<button type="button" class="${cls}" ${at} data-decision="${decision}" title="${title}"`
@@ -1011,9 +1025,10 @@
   }
 
   function renderCell(c, fr) {
-    if (!c.present) return '<td class="value-cell absent">&mdash;</td>';
+    // A falta tambem e' um valor revisado: (rele, nenhum) entra na decisao.
     const seen = fr && fr.reviewed && fr.reviewed.includes(c.relay)
       ? '<span class="rev" title="Revisado em uma comparação anterior">&#10003;</span>' : '';
+    if (!c.present) return `<td class="value-cell absent">&mdash;${seen}</td>`;
     const src = c.source_file
       ? `<span class="src" title="${escapeHtml(c.rdb_filename)}">${escapeHtml(c.source_file)}:${c.source_lineno}</span>`
       : '';

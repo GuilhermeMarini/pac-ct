@@ -41,7 +41,7 @@ and no more, and a declaration nobody verifies is worse than no declaration.
 ## The shape of the API
 
 - **Two verbs.** `GET` and `POST`. There is no `do_PUT` or `do_DELETE` anywhere
-  in the tree, and 91 routes are spelled with the two. `POST /remove` deletes a
+  in the tree, and 92 routes are spelled with the two. `POST /remove` deletes a
   file; `POST /diagrams/close` closes a tab.
 - **JSON in, JSON out**, with the exceptions named below: the screens are HTML,
   the downloads are bytes, one route is Server-Sent Events, and every
@@ -556,9 +556,11 @@ the library.
 
 ## What is tested, and what is not
 
-**Every one of the 91 tool routes is now executed by the suite**, measured by
+**Every one of the 92 tool routes is now executed by the suite**, measured by
 tracing the handler files during a full run rather than by grepping the tests
-for paths — 84 of 84 branch bodies (three branches serve two routes each). The
+for paths — 89 of 89 branch bodies (one branch serves three routes, `glv`'s
+`/note`, `/highlights` and `/group-state`, and one serves two, `vb_updater`'s
+`/select-rdb` and `/select-scd`). The
 five infrastructure routes have 31 tests of their own.
 
 Two harnesses, and the difference between them is itself part of the contract:
