@@ -24,7 +24,9 @@
     visibleVerdicts: new Set([
       'EQUAL', 'EQUAL_LOGIC_DIFF_COMMENT', 'DISPLACED', 'VB_DIFF',
       'EQUIVALENT', 'DIFFERENT', 'MISSING', 'ONLY_FILE', 'ONLY_ONLINE',
+      'APPROVED', 'REJECTED',
     ]),
+    diffRefs: [],     // os reles que /diff recebeu: /decision manda os mesmos
     relayOrder: [],   // ordem das colunas (drag-and-drop nos headers)
   };
 
@@ -54,12 +56,26 @@
       el.classList.toggle('active', el.id === ('view-' + step));
     });
     const r = isOnline() && marked();
-    $('ctx').innerHTML = step === '1' || !r ? ''
-      : `<b>${escapeHtml(r.name)}</b><span class="x">em ${escapeHtml(r.rdb_filename)}</span>`
-        + `<span class="x">&times;</span> relé online em <b>${escapeHtml(T.ip)}</b>`;
+    // Na etapa 3 vale a subestacao com que o diff foi feito, nao a do campo.
+    const station = step === '3' && S.diff ? (S.diff.station || '') : stationName();
+    const forStation = station ? `<span>Subestação <b>${escapeHtml(station)}</b></span>` : '';
+    const online = r
+      ? `<b>${escapeHtml(r.name)}</b><span class="x">em ${escapeHtml(r.rdb_filename)}</span>`
+        + `<span class="x">&times;</span> relé online em <b>${escapeHtml(T.ip)}</b>` : '';
+    $('ctx').innerHTML = step === '1' ? '' : forStation + online;
     $('reread').hidden = !isOnline();
     if (moved) $('stepper').scrollIntoView({ block: 'nearest' });
   }
+
+  // ----- subestacao ----------------------------------------------------------
+  // As decisoes de aprovar/rejeitar ficam guardadas sob este nome. O campo vive
+  // no passo 1 e o ultimo nome volta no proximo uso deste navegador.
+  const STATION_KEY = 'pacct.settings-compare.station';
+  const stationName = () => $('station').value.trim();
+  try { $('station').value = localStorage.getItem(STATION_KEY) || ''; } catch (e) { /* sem storage */ }
+  $('station').addEventListener('input', () => {
+    try { localStorage.setItem(STATION_KEY, $('station').value); } catch (e) { /* sem storage */ }
+  });
 
   // ----- back button -------------------------------------------------------
   // O menu fica sempre no ar em "/" -- nao ha mais teardown/espera de porta.
@@ -86,6 +102,11 @@
       return;
     }
     S.rdbs = j.rdbs || [];
+    $('station-list').replaceChildren(...(j.stations || []).map((label) => {
+      const o = document.createElement('option');
+      o.value = label;
+      return o;
+    }));
     // A contagem de reles por linha vem daqui, entao a lista se redesenha
     // quando o estado chega -- e a marcacao das linhas ja escolhidas volta
     // com ela (o picker guarda o pedido ate ter o que marcar).
@@ -403,12 +424,13 @@
   // Computa e mostra o diff. Devolve a mensagem de erro, ou '' se mostrou.
   // `note` fica acima da tabela: o que dela o usuario precisa saber.
   async function runDiff(relays, groups, note = '', stillWanted = () => true) {
-    const resp = await SelProgress.post('/diff', { relays, groups },
+    const resp = await SelProgress.post('/diff', { relays, groups, station: stationName() },
       { label: 'Computando diff...', doneLabel: 'Diff pronto.' });
     if (!stillWanted()) return '';
     if (!resp.ok) return (resp.data && resp.data.error) || String(resp.status);
     if (resp.data.error) return resp.data.error;
     S.diff = resp.data;
+    S.diffRefs = relays;
     setStatus(note);
     S.activeTab = (S.diff.groups[0] || {}).key || null;
     S.relayOrder = S.diff.relays.map(r => r.key);
@@ -601,21 +623,24 @@
     const counter = {
       EQUAL: 0, EQUAL_LOGIC_DIFF_COMMENT: 0, DISPLACED: 0, VB_DIFF: 0,
       EQUIVALENT: 0, DIFFERENT: 0, MISSING: 0, ONLY_FILE: 0, ONLY_ONLINE: 0,
+      APPROVED: 0, REJECTED: 0,
     };
-    for (const v of flattenVars(group)) counter[v.worst_verdict] = (counter[v.worst_verdict] || 0) + 1;
+    for (const v of flattenVars(group)) counter[v.status] = (counter[v.status] || 0) + 1;
     return counter;
   }
   const isOneSided = (vk) => vk === 'ONLY_FILE' || vk === 'ONLY_ONLINE';
   // O que so' um dos lados tem fica fora do numero da aba: o rele manda ajustes
   // que o QuickSet omite e vice-versa -- 164 num 411L, contra 14 diferencas --,
   // e somados eles esconderiam em que grupo olhar.
+  // E o que ja foi aprovado ou rejeitado tambem: a aba mostra o que falta ver.
   function diffCount(group) {
-    let n = 0; let oneSided = 0;
+    let n = 0; let oneSided = 0; let rejected = 0;
     for (const v of flattenVars(group)) {
-      if (isOneSided(v.worst_verdict)) oneSided++;
-      else if (v.worst_verdict !== 'EQUAL') n++;
+      if (v.status === 'REJECTED') rejected++;
+      if (isOneSided(v.status)) oneSided++;
+      else if (v.status !== 'EQUAL' && v.status !== 'APPROVED' && v.status !== 'REJECTED') n++;
     }
-    return { n, oneSided };
+    return { n, oneSided, rejected };
   }
 
   function renderTabs() {
@@ -626,10 +651,11 @@
       tab.className = 'grp-tab';
       if (g.key === S.activeTab) tab.classList.add('active');
       const label = S.diff.group_labels[g.key] || g.key;
-      const { n: dc, oneSided } = diffCount(g);
+      const { n: dc, oneSided, rejected } = diffCount(g);
       const dcStr = dc > 0 ? `<span class="stat">${dc}</span>` : '';
       tab.title = label + (dc > 0 ? ` - ${dc} diff` : '')
-        + (oneSided > 0 ? ` - ${oneSided} só de um lado` : '');
+        + (oneSided > 0 ? ` - ${oneSided} só de um lado` : '')
+        + (rejected > 0 ? ` - ${rejected} rejeitados` : '');
       tab.innerHTML = `<span class="k">${escapeHtml(g.key)}</span>`
         + `<span class="lbl">${escapeHtml(label)}</span>${dcStr}`;
       tab.addEventListener('click', () => {
@@ -654,6 +680,8 @@
     MISSING: 'FALTANTE',
     ONLY_FILE: 'SÓ NO ARQUIVO',
     ONLY_ONLINE: 'SÓ NO RELÉ',
+    APPROVED: 'APROVADO',
+    REJECTED: 'REJEITADO',
   };
   // Veredito e' sempre <span class="j j-*">: pastilha na Regua, rotulo
   // tipografico na Folha, carimbo girado no Caderno. Quem pinta e' o tema.
@@ -667,6 +695,8 @@
     MISSING: 'j-falta',
     ONLY_FILE: 'j-falta',
     ONLY_ONLINE: 'j-falta',
+    APPROVED: 'j-ok',
+    REJECTED: 'j-err',
   };
   const verdictSpan = (vk) =>
     `<span class="j ${VERDICT_J[vk] || 'j-falta'}">`
@@ -682,7 +712,8 @@
   // Com o rele online de um dos lados, "faltante" diz em qual deles falta.
   const verdictOrder = () => BOTH_SIDES.concat(
     S.diff && S.diff.relays.some((r) => r.online)
-      ? [['ONLY_FILE', 'miss'], ['ONLY_ONLINE', 'miss']] : [['MISSING', 'miss']]);
+      ? [['ONLY_FILE', 'miss'], ['ONLY_ONLINE', 'miss']] : [['MISSING', 'miss']],
+  ).concat([['APPROVED', 'eq'], ['REJECTED', 'diff']]);
   const VERDICT_TITLES = {
     EQUAL: 'Texto idêntico',
     EQUAL_LOGIC_DIFF_COMMENT: 'Lógica igual, só o comentário difere',
@@ -693,6 +724,8 @@
     MISSING: 'Ausente em pelo menos um relé',
     ONLY_FILE: 'O arquivo tem, e o relé não entregou',
     ONLY_ONLINE: 'O relé entregou, e o arquivo não tem',
+    APPROVED: 'Aprovado por quem revisou',
+    REJECTED: 'Rejeitado por quem revisou',
   };
 
   function renderVerdictFilters() {
@@ -724,6 +757,9 @@
 
   function renderDiffContent() {
     const out = $('diff-content');
+    // Quem decide uma linha la' embaixo nao pode ser jogado de volta ao topo.
+    const before = out.querySelector('.diff-wrap');
+    const at = before ? { top: before.scrollTop, left: before.scrollLeft } : null;
     out.innerHTML = '';
     const grp = S.diff.groups.find(g => g.key === S.activeTab);
     if (!grp) { out.innerHTML = '<div class="empty-state">Sem dados.</div>'; return; }
@@ -732,7 +768,7 @@
     const missing = S.diff.relays.some((x) => x.online)
       ? `${counts.ONLY_FILE} só no arquivo | ${counts.ONLY_ONLINE} só no relé` : `${counts.MISSING} faltam`;
     $('diff-summary').textContent =
-      `${flat.length} variáveis | ${counts.EQUAL} IGUAL | ${counts.EQUAL_LOGIC_DIFF_COMMENT} +coment | ${counts.DISPLACED} DESLOC | ${counts.VB_DIFF} VB | ${counts.EQUIVALENT} EQUIV | ${counts.DIFFERENT} DIF | ${missing}`;
+      `${flat.length} variáveis | ${counts.EQUAL} IGUAL | ${counts.EQUAL_LOGIC_DIFF_COMMENT} +coment | ${counts.DISPLACED} DESLOC | ${counts.VB_DIFF} VB | ${counts.EQUIVALENT} EQUIV | ${counts.DIFFERENT} DIF | ${missing} | ${counts.APPROVED} APROV | ${counts.REJECTED} REJ`;
 
     const filterText = S.filterText.toLowerCase();
     // Re-filtra preservando a estrutura de secoes; secao vazia some.
@@ -740,7 +776,7 @@
       key: s.key,
       label: s.label,
       variables: s.variables.filter(v => {
-        if (!S.visibleVerdicts.has(v.worst_verdict)) return false;
+        if (!S.visibleVerdicts.has(v.status)) return false;
         if (filterText && !v.name.toLowerCase().includes(filterText)) return false;
         return true;
       }),
@@ -762,7 +798,7 @@
     const orderedKeys = S.relayOrder.filter(k => relayByKey[k]);
     for (const r of S.diff.relays) if (!orderedKeys.includes(r.key)) orderedKeys.push(r.key);
     S.relayOrder = orderedKeys;
-    const nCols = 3 + orderedKeys.length + 1;  // kind + var + field + relays + verdict
+    const nCols = 3 + orderedKeys.length + 2;  // kind + var + field + relays + verdict + auditoria
     let thead = '<thead><tr><th></th><th>Variável</th><th>Campo</th>';
     for (const key of orderedKeys) {
       const r = relayByKey[key];
@@ -774,7 +810,7 @@
       const sub = from.map((x) => `<span class="relay-rdb">${escapeHtml(x)}</span>`).join('');
       thead += `<th draggable="true" class="relay-col" data-relay-key="${escapeHtml(key)}" title="${escapeHtml(title)}"><span class="relay-name">${escapeHtml(name)}</span>${sub}</th>`;
     }
-    thead += '<th>Status</th></tr></thead>';
+    thead += `<th>Status</th><th class="audit-col" title="${escapeHtml(auditTitle())}">Auditoria</th></tr></thead>`;
 
     let tbody = '<tbody>';
     for (const sec of sections) {
@@ -784,7 +820,7 @@
         tbody += `<tr class="section-header"><td colspan="${nCols}">${escapeHtml(sec.label)}</td></tr>`;
       }
       for (const v of sec.variables) {
-        const vClass = `v-${v.worst_verdict}`;
+        const vClass = `v-${v.status}`;
         const firstField = v.fields[0];
         const restFields = v.fields.slice(1);
         const kindIcon = ({
@@ -796,18 +832,18 @@
         tbody += `<td class="var-name">${escapeHtml(v.name)}</td>`;
         tbody += `<td class="var-name">${escapeHtml(firstField.name)}</td>`;
         const firstMap = cellsByKey(firstField);
-        for (const key of orderedKeys) tbody += renderCell(firstMap[key]);
+        for (const key of orderedKeys) tbody += renderCell(firstMap[key], firstField);
         const note = firstField.note ? ` <span style="opacity:.7;font-size:.85em">(${escapeHtml(firstField.note)})</span>` : '';
-        tbody += `<td class="verdict-cell v-${firstField.verdict}">${verdictSpan(firstField.verdict)}${note}</td>`;
+        tbody += statusCell(firstField, note) + auditCell(grp.key, v.name, firstField);
         tbody += '</tr>';
         for (const fr of restFields) {
           tbody += `<tr class="field-row ${vClass}">`;
           tbody += '<td></td><td class="var-name"></td>';
           tbody += `<td class="var-name">${escapeHtml(fr.name)}</td>`;
           const fMap = cellsByKey(fr);
-          for (const key of orderedKeys) tbody += renderCell(fMap[key]);
+          for (const key of orderedKeys) tbody += renderCell(fMap[key], fr);
           const note2 = fr.note ? ` <span style="opacity:.7;font-size:.85em">(${escapeHtml(fr.note)})</span>` : '';
-          tbody += `<td class="verdict-cell v-${fr.verdict}">${verdictSpan(fr.verdict)}${note2}</td>`;
+          tbody += statusCell(fr, note2) + auditCell(grp.key, v.name, fr);
           tbody += '</tr>';
         }
       }
@@ -818,7 +854,40 @@
     attachColumnReorder(wrap);
     freezeColumns(wrap);
     fitDiffHeight();
+    if (at) { wrap.scrollTop = at.top; wrap.scrollLeft = at.left; }
   }
+
+  // ----- aprovar / rejeitar -----------------------------------------------------
+  let deciding = false;
+  $('diff-content').addEventListener('click', async (ev) => {
+    const btn = ev.target.closest('.audit-cell button');
+    if (!btn || deciding || !S.diff) return;
+    // O botao ja apertado desfaz: a decisao volta a ser nenhuma.
+    const decision = btn.getAttribute('aria-pressed') === 'true' ? null : btn.dataset.decision;
+    deciding = true;
+    btn.disabled = true;
+    const resp = await postJson('/decision', {
+      station: S.diff.station || '', relays: S.diffRefs,
+      group: btn.dataset.group, variable: btn.dataset.variable, field: btn.dataset.field,
+      decision,
+    });
+    deciding = false;
+    if (!resp.ok || !resp.data.variable) {
+      btn.disabled = false;
+      setStatus(resp.error, 'err');
+      return;
+    }
+    const grp = S.diff.groups.find((g) => g.key === btn.dataset.group);
+    for (const sec of (grp && grp.sections) || []) {
+      const i = sec.variables.findIndex((v) => v.name === resp.data.variable.name);
+      if (i >= 0) { sec.variables[i] = resp.data.variable; break; }
+    }
+    setStatus('');
+    const tabs = $('tabs');
+    const tabsTop = tabs.scrollTop;
+    renderTabs(); renderVerdictFilters(); renderDiffContent();
+    tabs.scrollTop = tabsTop;
+  });
 
   // As tres primeiras colunas ficam congeladas a esquerda; como a largura da
   // coluna "Variavel" depende do conteudo, o deslocamento das seguintes so da
@@ -905,15 +974,45 @@
     });
   }
 
-  function renderCell(c) {
+  // Um decidido mostra o que se decidiu e, menor, o que o veredito era.
+  function statusCell(fr, note) {
+    if (!fr.review) return `<td class="verdict-cell v-${fr.verdict}">${verdictSpan(fr.verdict)}${note}</td>`;
+    const decided = fr.review === 'approved' ? 'APPROVED' : 'REJECTED';
+    return `<td class="verdict-cell v-${decided}">${verdictSpan(decided)}${note}`
+      + `<span class="was">era ${escapeHtml(VERDICT_LABEL[fr.verdict] || fr.verdict)}</span></td>`;
+  }
+
+  // Por que a coluna pode estar sem botoes: o servidor decide `decidable`, a
+  // pagina so' explica a falta.
+  function auditTitle() {
+    if (!S.diff.station) return 'Informe a subestação no passo 1 para aprovar ou rejeitar';
+    if (S.diff.relays.some((r) => r.online && !r.online.matches)) {
+      return 'O relé online não é o do arquivo: não dá para aprovar nem rejeitar';
+    }
+    return 'Aprovar ou rejeitar cada diferença';
+  }
+
+  function auditCell(group, variable, fr) {
+    if (!fr.decidable) return '<td class="audit-cell"></td>';
+    const at = `data-group="${escapeHtml(group)}" data-variable="${escapeHtml(variable)}" data-field="${escapeHtml(fr.name)}"`;
+    const btn = (decision, cls, mark, title) =>
+      `<button type="button" class="${cls}" ${at} data-decision="${decision}" title="${title}"`
+      + ` aria-pressed="${fr.review === decision}">${mark}</button>`;
+    return '<td class="audit-cell">' + btn('approved', 'ok', '&#10003;', 'Aprovar')
+      + btn('rejected', 'no', '&#10007;', 'Rejeitar') + '</td>';
+  }
+
+  function renderCell(c, fr) {
     if (!c.present) return '<td class="value-cell absent">&mdash;</td>';
+    const seen = fr && fr.reviewed && fr.reviewed.includes(c.relay)
+      ? '<span class="rev" title="Revisado em uma comparação anterior">&#10003;</span>' : '';
     const src = c.source_file
       ? `<span class="src" title="${escapeHtml(c.rdb_filename)}">${escapeHtml(c.source_file)}:${c.source_lineno}</span>`
       : '';
     const comment = c.comment
       ? `<span class="comment"># ${escapeHtml(c.comment)}</span>` : '';
     const body = c.body || c.value;
-    return `<td class="value-cell"><span class="body">${escapeHtml(body)}</span>${comment}${src}</td>`;
+    return `<td class="value-cell"><span class="body">${escapeHtml(body)}</span>${seen}${comment}${src}</td>`;
   }
 
   $('back-to-2').addEventListener('click', () => setStep(2));
@@ -924,6 +1023,13 @@
   });
   $('filter-none').addEventListener('click', () => {
     S.visibleVerdicts.clear();
+    renderVerdictFilters(); renderDiffContent();
+  });
+  $('filter-pending').addEventListener('click', () => {
+    S.visibleVerdicts.clear();
+    for (const vk in VERDICT_LABEL) {
+      if (vk !== 'EQUAL' && vk !== 'APPROVED' && vk !== 'REJECTED') S.visibleVerdicts.add(vk);
+    }
     renderVerdictFilters(); renderDiffContent();
   });
   $('filter-diffs').addEventListener('click', () => {

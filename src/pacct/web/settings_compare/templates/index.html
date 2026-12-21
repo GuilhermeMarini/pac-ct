@@ -305,6 +305,8 @@ tr.var-row.v-EQUAL_LOGIC_DIFF_COMMENT { --row-tint: var(--tint-comment); }
 tr.var-row.v-DISPLACED { --row-tint: var(--tint-displaced); }
 tr.var-row.v-VB_DIFF { --row-tint: var(--tint-vb); }
 tr.var-row.v-EQUIVALENT { --row-tint: var(--tint-equiv); }
+tr.var-row.v-APPROVED { --row-tint: var(--tint-ok); }
+tr.var-row.v-REJECTED { --row-tint: var(--tint-err); }
 tr.var-row.v-DIFFERENT { --row-tint: var(--tint-err); }
 tr.var-row.v-MISSING, tr.var-row.v-ONLY_FILE, tr.var-row.v-ONLY_ONLINE { --row-tint: var(--tint-missing); }
 table.diff tr.field-row { --row-tint: var(--tint-field); }
@@ -321,6 +323,33 @@ table.diff tr.section-header td {
 }
 table.diff tr.section-header:first-child td { border-top: none; }
 .empty-state { padding: 28px; text-align: center; color: var(--text-2); font-size: .9em; }
+
+/* Auditoria: os botoes de aprovar/rejeitar ficam na linha que se julga. */
+table.diff td.audit-cell { white-space: nowrap; text-align: center; }
+table.diff th.audit-col { text-align: center; }
+.audit-cell button {
+  width: 26px; height: 24px; padding: 0; margin: 0 2px; font: inherit; line-height: 1;
+  background: var(--surface); color: var(--text-2); border: 1px solid var(--border);
+  border-radius: var(--radius); cursor: pointer;
+}
+.audit-cell button:hover { border-color: var(--accent); color: var(--text); }
+.audit-cell button[aria-pressed="true"] { color: var(--surface); }
+.audit-cell button.ok[aria-pressed="true"] { background: var(--ok); border-color: var(--ok); }
+.audit-cell button.no[aria-pressed="true"] { background: var(--err); border-color: var(--err); }
+.audit-cell button:disabled { opacity: .4; cursor: progress; }
+/* Marca de uma comparacao anterior, na celula que ja foi vista. */
+table.diff td.value-cell .rev { color: var(--ok); font-size: .85em; margin-left: 6px; cursor: help; }
+table.diff td.verdict-cell .was { display: block; color: var(--text-2); font-size: .85em; margin-top: 2px; }
+
+/* Subestacao: o campo e' o nome sob o qual as decisoes ficam guardadas */
+.station-field { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 0 0 16px; }
+.station-field label { font-size: 13px; font-weight: var(--w-bold); }
+.station-field input {
+  height: var(--ctl); box-sizing: border-box; padding: 0 8px; font: inherit; font-size: 13px;
+  background: var(--surface); color: var(--text); border: 1px solid var(--border);
+  border-radius: var(--radius); width: 32ch; max-width: 100%;
+}
+.station-field .hint { color: var(--text-2); font-size: 12px; }
 
 /* Filtros por verdict: 1 checkbox por status. Substitui a legenda e os
    antigos toggles "Apenas diferencas / Incluir deslocados / Incluir VB". */
@@ -394,6 +423,13 @@ table.diff tr.section-header:first-child td { border-top: none; }
 
   <!-- VIEW 1: RDB/GRX + relay picker -->
   <section class="view active" id="view-1">
+    <div class="station-field">
+      <label for="station">Subestação</label>
+      <input type="text" id="station" list="station-list" autocomplete="off" spellcheck="false"
+             placeholder="Nome da subestação">
+      <datalist id="station-list"></datalist>
+      <span class="hint">Aprovar ou rejeitar uma diferença vale para esta subestação.</span>
+    </div>
     <div class="section-title">Fonte dos dados</div>
     <div id="rdb-list"></div>
 
@@ -451,6 +487,7 @@ table.diff tr.section-header:first-child td { border-top: none; }
       <span class="spacer"></span>
       <button id="filter-all" type="button" title="Marcar todos">todos</button>
       <button id="filter-none" type="button" title="Desmarcar todos">nenhum</button>
+      <button id="filter-pending" type="button" title="Tudo que ainda não foi aprovado nem rejeitado, menos o que é igual">pendentes</button>
       <button id="filter-diffs" type="button" title="Apenas verdicts != IGUAL">so diffs</button>
     </div>
     <div class="verdict-filters" id="verdict-filters"></div>
@@ -486,6 +523,11 @@ table.diff tr.section-header:first-child td { border-top: none; }
     e <b>o que o rel&eacute; entrega na hora da leitura</b>.</div>
   <div class="note"><span class="n">5</span>A leitura por MMS <b>n&atilde;o altera nada no rel&eacute;</b>.
     Os arquivos lidos ficam numa pasta tempor&aacute;ria da sua sess&atilde;o e s&atilde;o apagados com ela.</div>
+  <div class="note"><span class="n">6</span><b>Aprovar</b> ou <b>rejeitar</b> uma diferen&ccedil;a
+    fica guardado para a <b>subesta&ccedil;&atilde;o</b> do passo 1, por rel&eacute; e valor, e vale
+    para todos que usam este servidor. Se entrar um rel&eacute; que n&atilde;o foi revisado, a
+    diferen&ccedil;a aprovada volta a ficar pendente, e o &#10003; numa c&eacute;lula marca o que
+    j&aacute; foi visto antes.</div>
 </aside>
 </div>
 </div>
