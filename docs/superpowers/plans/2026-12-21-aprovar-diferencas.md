@@ -530,14 +530,6 @@ Expected: everything passes, with about 1338 + the new tests.
 
 - [ ] **Step 2: Run the attribution audit**
 
-Run, from `pac-ct/`:
+Run the three audit commands from the workspace conventions' attribution section, from `pac-ct/`, over `main..HEAD`.
 
-```bash
-git log main..HEAD -i --grep=claude --grep=anthropic --grep=co-authored --format='%h %an %s'
-git log main..HEAD --format='%an <%ae>%n%cn <%ce>' | sort -u
-git grep -inE 'claude|anthropic' -- .
-```
-
-Expected:
-- the first and third commands print nothing;
-- the second prints only the user's own identity.
+Expected: the two searches print nothing, and the identity list prints only the user's own identity.
