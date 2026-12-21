@@ -387,11 +387,21 @@ for the page's suggestions. `/decision` reads the values itself and never takes
 them from the body; `decision` is `"approved"`, `"rejected"` or null (clear).
 Refusals are 400: a body that is not JSON, no `decision` key, `relays` that is
 not a non-empty list of `{rdb_key,relay_name}`, `group`/`variable`/`field` that
-are not text, a blank station, a decision that is none of the three, a relay,
-variable or field that is not there, a field with nothing to decide (equal), and
-a row that cannot be decided (the device read is another relay, or a gap in the
-reading). A decisions file that cannot be written is a **500**
-`{"error": "Não foi possível gravar a decisão: …"}`.
+are not text, a blank station, a decision that is none of the three, a relay
+that is not there, relays of different families, a variable or field that is
+not there, a field with nothing to decide (equal), and a row that cannot be
+decided (the device read is another relay, or a setting only the file has in a
+group the relay did not read whole). A decisions file that cannot be written is
+a **500** `{"error": "Não foi possível gravar a decisão: …"}`, and any other
+failure a **500** `{"error": "erro interno: …"}`, as on `/diff`.
+
+In `/diff`, each relay's `online` is null for a file and, for a relay read
+online, `{ip, read_at, model, rid, matches, whole}`. `matches` false (the user
+compared another relay anyway) makes every field undecidable. `whole` lists
+the groups the reading got whole, read with every line made out: only there
+does a setting only the file has (`ONLY_FILE`) say the relay lacks it, so
+anywhere else -- read in part, refused, absent, never asked for -- such a row is
+not decidable.
 
 **The `/online/` four put a relay read off the device where a second file would
 go.** `/online/start` answers as soon as the thread is running and the screen

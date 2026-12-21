@@ -46,10 +46,11 @@ class OnlineSource:
     model: str          # "487E-5"
     rid: str
     matches: bool       # same model and RID as the file's relay
-    # The groups the reading got only in part: read, with lines it could not
-    # make out. A setting missing from one of them is a gap in the reading,
-    # not a fact about the relay.
-    partial: tuple[str, ...] = ()
+    # The groups the reading got WHOLE: read, with every line made out. Only
+    # in one of these does a setting missing on the device say the relay lacks
+    # it; anywhere else (read in part, refused, absent, never asked for) it is
+    # a gap in the reading. Empty by default, which vouches for nothing.
+    whole: tuple[str, ...] = ()
 
 
 @dataclass
@@ -200,8 +201,8 @@ def reading_status(st: SettingsCompareState, lock, reading: Reading) -> dict:
             register_online(st, lock, key, reading.extract_dir, OnlineSource(
                 ip=snap["ip"], read_at=snap["read_at"], model=snap["found"]["model"],
                 rid=snap["found"]["rid"], matches=snap["matches"],
-                partial=tuple(row["key"] for row in snap["rows"]
-                              if row["state"] == "ok" and row["note"])))
+                whole=tuple(row["key"] for row in snap["rows"]
+                            if row["state"] == "ok" and not row["note"])))
     return {**snap, "key": key}
 
 
@@ -363,16 +364,18 @@ def _decidable(ctx: _DiffContext, group: str, fr: model.FieldRow) -> bool:
     Not with nothing to decide or no station to keep it under. Not with the
     device read being another relay: both columns carry the file relay's
     name, so its values would be recorded as that relay's. And not for a
-    setting only the file has, in a group the reading got only in part: that
-    is a gap in the reading, not the relay lacking the setting.
+    setting only the file has, unless the relay read that group whole: read
+    in part, refused, absent or never asked for, the missing setting is a gap
+    in the reading, not the relay lacking it.
     """
     sided = _sided(ctx, fr)
     if sided == "EQUAL" or not ctx.station:
         return False
     if not all(src.matches for src in ctx.online.values()):
         return False
+    # ONLY_FILE exists only with exactly one source online (`_sided`).
     return not (sided == "ONLY_FILE"
-                and any(group in src.partial for src in ctx.online.values()))
+                and not all(group in src.whole for src in ctx.online.values()))
 
 
 def _review(ctx: _DiffContext, group: str, variable: str,

@@ -3,9 +3,9 @@
 The page draws what the server decides: every field of `/diff` says whether it
 was approved or rejected, which of its cells were reviewed before, and whether
 it can be decided at all. A row nobody could have reviewed -- the reading of a
-different relay, a setting missing only because the group was read in part --
-is never decidable, because a decision there would record something nobody
-looked at.
+different relay, a setting missing only because the relay did not read that
+group whole -- is never decidable, because a decision there would record
+something nobody looked at.
 """
 
 from __future__ import annotations
@@ -76,8 +76,9 @@ _S1_RELAY = {"SET_S1.TXT": b'[S1]\r\n"CTRW",240\r\n"LL",100.00\r\n'}
 
 
 def _online(tmp_path, sides: list[dict[str, bytes]], model_name: str = "SEL-411L", *,
-            matches: bool = True, partial: tuple[str, ...] = ()):
-    """One relay as each of `sides` has it, the last side read online."""
+            matches: bool = True, whole: tuple[str, ...] = ()):
+    """One relay as each of `sides` has it, the last side read online, with
+    `whole` the groups that reading got whole."""
     st, lock, refs = state.SettingsCompareState(), threading.Lock(), []
     for i, files in enumerate(sides):
         info = fake_rdb(tmp_path / str(i), {"LT1": files}, sha=str(i) * 64,
@@ -87,7 +88,7 @@ def _online(tmp_path, sides: list[dict[str, bytes]], model_name: str = "SEL-411L
             key = "online-abc"
             state.register_online(st, lock, key, info.extract_dir, state.OnlineSource(
                 ip="192.0.2.25", read_at="14:32", model="411L", rid="LT1",
-                matches=matches, partial=partial))
+                matches=matches, whole=whole))
         else:
             st.rdbs[key] = info
         refs.append({"rdb_key": key, "relay_name": "LT1"})
@@ -215,16 +216,46 @@ def test_a_mismatched_online_reading_allows_no_decision(tmp_path, store):
     assert store.stations() == []
 
 
-def test_only_file_rows_of_a_group_read_in_part_are_not_decidable(tmp_path, store):
-    st, lock, refs = _online(tmp_path, [_S1_FILE, _S1_RELAY], partial=("S1",))
+def test_an_only_file_row_is_decidable_in_a_group_read_whole(tmp_path, store):
+    """Read whole, the relay lacking the setting is a fact worth a decision."""
+    st, lock, refs = _online(tmp_path, [_S1_FILE, _S1_RELAY], whole=("S1",))
     payload = _diff(st, lock, refs, store)
     assert _field(payload, "87TAPCC")["verdict"] == "ONLY_FILE"
-    assert _field(payload, "87TAPCC")["decidable"] is False
+    assert _field(payload, "87TAPCC")["decidable"] is True
+    var = _decide(st, lock, store, refs, APPROVED, variable="87TAPCC")["variable"]
+    assert var["status"] == "APPROVED"
+
+
+_S2_FILE = {"SET_S2.TXT": b'[S2]\r\nCTRW,"240"\r\n87TAPCC,"5.00"\r\n'}
+
+
+@pytest.mark.parametrize(("whole", "group"), [
+    # Read with lines it could not make out, refused, or never finished.
+    pytest.param((), "S1", id="S1-read-but-not-whole"),
+    # Absent on the relay, never asked for, or still waiting its turn: the
+    # device side has no S2 at all, so every row of it is ONLY_FILE.
+    pytest.param(("S1",), "S2", id="S2-never-read"),
+])
+def test_an_only_file_row_is_not_decidable_in_a_group_not_read_whole(
+        tmp_path, store, whole, group):
+    """A gap in the reading is not the relay lacking the setting: approving it
+    would record "this relay may lack 87TAPCC" as reviewed."""
+    st, lock, refs = _online(tmp_path, [{**_S1_FILE, **_S2_FILE}, _S1_RELAY], whole=whole)
+    payload = _diff(st, lock, refs, store, group=group)
+    assert _field(payload, "87TAPCC")["verdict"] == "ONLY_FILE"
+    assert all(f["decidable"] is False for f in _all_fields(payload)
+               if f["verdict"] == "ONLY_FILE")
+    assert _decide(st, lock, store, refs, APPROVED, group=group, variable="87TAPCC") == {
+        "error": "esta linha não pode ser decidida"}
+    assert store.stations() == []
+
+
+def test_a_row_both_sides_have_stays_decidable_in_a_group_not_read_whole(tmp_path, store):
+    """What the relay did send is a fact, read whole or not."""
+    st, lock, refs = _online(tmp_path, [_S1_FILE, _S1_RELAY], whole=())
+    payload = _diff(st, lock, refs, store)
     assert _field(payload, "LL")["verdict"] == "ONLY_ONLINE"
     assert _field(payload, "LL")["decidable"] is True
-
-    assert _decide(st, lock, store, refs, APPROVED, variable="87TAPCC") == {
-        "error": "esta linha não pode ser decidida"}
     assert _decide(st, lock, store, refs, APPROVED, variable="LL")["variable"]["status"] == "APPROVED"
 
 
@@ -262,14 +293,18 @@ class _StubReading:
             "state": "done", "ip": "192.0.2.25", "read_at": "14:32",
             "found": {"model": "411L", "rid": "LT1"}, "matches": True,
             "rows": [{"key": "S1", "state": "ok", "note": "1 linha não reconhecida"},
-                     {"key": "S2", "state": "ok", "note": ""}],
+                     {"key": "S2", "state": "ok", "note": ""},
+                     {"key": "S3", "state": "bad", "note": "o relé recusou: x"},
+                     {"key": "S4", "state": "absent", "note": "o relé não tem este arquivo"},
+                     {"key": "S5", "state": "run", "note": ""},
+                     {"key": "S6", "state": "wait", "note": ""}],
         }
 
 
-def test_reading_status_names_the_groups_read_in_part(tmp_path):
+def test_reading_status_names_only_the_groups_read_whole(tmp_path):
     st, lock = state.SettingsCompareState(), threading.Lock()
     status = state.reading_status(st, lock, _StubReading(tmp_path))
-    assert st.online[status["key"]].partial == ("S1",)
+    assert st.online[status["key"]].whole == ("S2",)
 
 
 def test_collect_variables_can_build_just_one(tmp_path):

@@ -248,13 +248,16 @@ cases:
   under relay X. A later comparison of file X with the real X could then show
   APROVADO for a device nobody looked at. The whole table is undecidable, and
   the Auditoria header says why. *(Builder-check call.)*
-- **An `ONLY_FILE` row in a group the online reading got only in part.** The
-  reading row is `state == "ok"` with a `note`. Such a row is a gap in the
-  reading, not a fact about the relay, and approving it would record "X may
-  lack this setting" as reviewed. `OnlineSource` gains the keys of those
-  groups (the reading's rows already carry `key`). Lines the settings reader
-  skipped in an RDB (`ParsedSettings.unread`) are not treated this way: they
-  are rare, and the table already says so above it. *(Builder-check call.)*
+- **An `ONLY_FILE` row in a group the relay did not read whole.** A group is
+  read whole when its reading row is `state == "ok"` with no `note`. Read in
+  part (`ok` with a note), refused, absent, still running or never asked for,
+  it was not, and a setting missing there is a gap in the reading, not a fact
+  about the relay: approving it would record "X may lack this setting" as
+  reviewed. `OnlineSource` carries the keys of the groups read whole (`whole`;
+  the reading's rows already carry `key`), and an `ONLY_FILE` row is
+  decidable only in one of them. Lines the settings reader skipped in an RDB
+  (`ParsedSettings.unread`) are not treated this way: they are rare, and the
+  table already says so above it. *(Builder-check call.)*
 
 Worked cases. All are for one field key, and each must be a test.
 
@@ -387,7 +390,8 @@ filtering and counting.
   - `/state` lists the station labels.
 - **Route tests for the undecidable cases:** a mismatched online source gives
   `decidable: false` everywhere, and `/decision` refuses it; an `ONLY_FILE` row
-  in a group read in part is refused as well.
+  in a group the relay did not read whole is refused as well, and one in a
+  group it read whole is not.
 - **Store tests:**
   - write, then reload from disk, gives the same answers;
   - a corrupt file is renamed aside and the store starts empty;
