@@ -20,7 +20,7 @@ test can read:
 | | |
 |---|---|
 | `docs/HTTP-CONTRACT.md` | this file — the reasoning, the parameters, the oddities |
-| `tests/declared_routes.py` | the same 96 routes as data |
+| `tests/declared_routes.py` | the same 97 routes as data |
 | `tests/test_http_contract.py` | asserts the tree and the declaration agree **in both directions** |
 
 A route added to a handler and not declared fails the suite. A route deleted
@@ -360,7 +360,7 @@ Mounted at `/gle-exporter` — 7 routes.
 
 ### `settings_compare` — Comparador de Ajustes
 
-Mounted at `/settings-compare` — 9 routes.
+Mounted at `/settings-compare` — 10 routes.
 
 | Method | Path | What it does |
 |---|---|---|
@@ -368,11 +368,30 @@ Mounted at `/settings-compare` — 9 routes.
 | GET | `/online/status` | ?id= -- how a reading is going. Carries the key `/diff` takes once there is something to compare. |
 | GET | `/settings-state` | Liveness sentinel. |
 | GET | `/state` | The PROJECT's RDBs, not the ones this tool has adopted. Listing also registers them. |
-| POST | `/diff` | {relays,groups} -- the comparison. Status is derived from whether the payload carries an error key. |
+| POST | `/decision` | {station,relays,group,variable,field,decision} -- approve, reject or (null) clear one field's decision. Answers the variable as /diff now sends it. |
+| POST | `/diff` | {relays,groups,station} -- the comparison. Status is derived from whether the payload carries an error key. |
 | POST | `/groups` | {relays:[{rdb_key,relay_name}]} -- the setting groups those relays share. |
 | POST | `/online/cancel` | {id} -- stop a reading. Answers its status. |
 | POST | `/online/start` | {rdb_key,relay_name,ip,groups,accept_mismatch} -- read those groups off the relay over MMS. 202 with the id; cancels the visitor's previous reading. |
 | POST | `/online/target` | {rdb_key,relay_name} -- the address to offer for reading that relay online, and where it came from. |
+
+**Decisions are per substation.** A reviewer approves or rejects one field of
+one variable (`/decision`), and the decision is kept under the substation's name
+(compared without regard to case or spacing), keyed by the relay names and their
+exact values: the same field with another value, or with a relay nobody reviewed,
+is open again. `/diff` takes the `station` (a non-string counts as none) and each
+field then carries `review` (`"approved"`, `"rejected"` or null), `reviewed` (the
+relays whose values a saved decision covers), and `decidable`; each variable
+carries `status`. `/state` adds `stations`, the substations that have a decision,
+for the page's suggestions. `/decision` reads the values itself and never takes
+them from the body; `decision` is `"approved"`, `"rejected"` or null (clear).
+Refusals are 400: a body that is not JSON, no `decision` key, `relays` that is
+not a non-empty list of `{rdb_key,relay_name}`, `group`/`variable`/`field` that
+are not text, a blank station, a decision that is none of the three, a relay,
+variable or field that is not there, a field with nothing to decide (equal), and
+a row that cannot be decided (the device read is another relay, or a gap in the
+reading). A decisions file that cannot be written is a **500**
+`{"error": "Não foi possível gravar a decisão: …"}`.
 
 **The `/online/` four put a relay read off the device where a second file would
 go.** `/online/start` answers as soon as the thread is running and the screen

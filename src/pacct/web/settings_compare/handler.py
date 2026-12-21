@@ -4,11 +4,13 @@ Absolute routes, like every other tool: `mount.py`'s single dispatcher strips
 the `/settings-compare` prefix before delegating, and the shim rewrites the
 client's `fetch` calls.
 
-Nine routes and no export: the tool answers questions about RDBs that are
+Ten routes and no export: the tool answers questions about RDBs that are
 already in the project library and adds no file to it. Four of them, under
 `/online/`, put a relay read over MMS in the place of a second file; what they
 read stays in the session's own folder and goes away with it. The comparison
-lives in `model.py`, the per-visitor state in `state.py`, the reading in
+lives in `model.py`, the per-visitor state in `state.py`, what reviewers
+decided about a difference in `decisions.py` (shared by every visitor, so it is
+the one thing here that is not per session), the reading in
 `online.py` and the address it is offered in `target.py`; what is left here is
 reading the chosen files out of the library, reporting progress, and turning a
 dict into JSON.
@@ -32,6 +34,7 @@ from pacct import library as filelib
 from pacct.web import mms_files
 from pacct.web.session import SessionHandler
 from pacct.web.settings_compare import load_template, online, state, target
+from pacct.web.settings_compare.decisions import DecisionStore, default_store
 
 INDEX_HTML = load_template("index.html")
 
@@ -47,9 +50,12 @@ SOURCE_KINDS = f"{filelib.KIND_RDB},{filelib.KIND_GRX}"
 
 
 def build_settings_compare_handler(logger: logging.Logger, sessions,
-                                   make_client=mms_files.default_client) -> type:
+                                   make_client=mms_files.default_client,
+                                   decisions: DecisionStore | None = None) -> type:
     """Return the Settings Compare handler class. `make_client(ip, port)` opens
-    the connection a relay is read through, and is there for the tests.
+    the connection a relay is read through, and `decisions` is the store the
+    reviewers' approvals and rejections are kept in (the process-wide one when
+    None); both are there for the tests.
 
     Opens no server: serving is done by the single dispatcher of
     `pacct.web.mount`, which mounts this handler at `/settings-compare/`.
@@ -57,6 +63,8 @@ def build_settings_compare_handler(logger: logging.Logger, sessions,
     per process -- cleanup included: the session's whole directory goes away
     when it expires.
     """
+
+    store = decisions if decisions is not None else default_store()
 
     class Handler(SessionHandler):
         session_key = "settings-compare"
@@ -180,6 +188,46 @@ def build_settings_compare_handler(logger: logging.Logger, sessions,
                 reading.cancel()
             self._send_json(200, state.reading_status(st, lock, reading))
 
+        def _decision(self) -> None:
+            """Record (or clear) a reviewer's decision on one field.
+
+            `state.decide` assumes strings and dicts of strings, so what is
+            not is refused here, before it can raise.
+            """
+            body = self._read_json()
+            if not isinstance(body, dict):
+                self._send_json(400, {"error": "JSON invalido"})
+                return
+            if "decision" not in body:
+                self._send_json(400, {"error": "decisão ausente"})
+                return
+            refs = body.get("relays")
+            if (not isinstance(refs, list) or not refs
+                    or not all(isinstance(r, dict)
+                               and isinstance(r.get("rdb_key"), str)
+                               and isinstance(r.get("relay_name"), str)
+                               for r in refs)):
+                self._send_json(400, {"error": "Informe os relés comparados"})
+                return
+            group, variable, field = (body.get(k) for k in ("group", "variable", "field"))
+            if not (isinstance(group, str) and isinstance(variable, str)
+                    and isinstance(field, str)):
+                self._send_json(400, {"error": "Informe o grupo, a variável e o campo"})
+                return
+            station = body.get("station")
+            self._ensure_rdbs({r["rdb_key"] for r in refs})
+            try:
+                out = state.decide(
+                    self.sess(), self.require_session().lock, store,
+                    station=station if isinstance(station, str) else "",
+                    relay_refs=refs, group=group, variable=variable, field=field,
+                    decision=body["decision"])
+            except OSError as e:
+                logger.exception("[settings-compare] erro gravando decisão")
+                self._send_json(500, {"error": f"Não foi possível gravar a decisão: {e}"})
+                return
+            self._send_json(400 if "error" in out else 200, out)
+
         def do_GET(self):
             url = urlparse(self.path)
             path = url.path
@@ -214,7 +262,7 @@ def build_settings_compare_handler(logger: logging.Logger, sessions,
                                           e.require_rdb(), e.kind)
                         for e in entries]
                 rdbs.reverse()
-                self._send_json(200, {"rdbs": rdbs})
+                self._send_json(200, {"rdbs": rdbs, "stations": store.stations()})
                 return
             if path == "/online/status":
                 self._online_status(parse_qs(url.query).get("id", [""])[0])
@@ -258,12 +306,15 @@ def build_settings_compare_handler(logger: logging.Logger, sessions,
                     return
                 refs = body.get("relays") or []
                 group_keys = body.get("groups") or []
+                station = body.get("station")
                 self._ensure_rdbs({r.get("rdb_key") for r in refs
                                    if r.get("rdb_key")})
                 try:
                     payload = state.compute_diff_payload(
                         self.sess(), self.require_session().lock, refs, group_keys,
                         on_progress=lambda d, t, st: job.fraction(st, d, t),
+                        decisions=store,
+                        station=station if isinstance(station, str) else "",
                     )
                 except Exception as e:
                     logger.exception("[settings-compare] erro computando diff")
@@ -276,6 +327,10 @@ def build_settings_compare_handler(logger: logging.Logger, sessions,
                     return
                 job.finish("Diff pronto")
                 self._send_json(200, payload)
+                return
+
+            if path == "/decision":
+                self._decision()
                 return
 
             self._send(404, "not found", "text/plain")

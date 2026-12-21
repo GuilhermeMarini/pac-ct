@@ -10,6 +10,7 @@ the refusals on `/diff`.
 from __future__ import annotations
 
 from pacct.web.settings_compare import build_settings_compare_handler
+from pacct.web.settings_compare.decisions import DecisionStore
 from tests.web_harness import build, fake_rdb
 
 _S1_411L = (b'[S1]\r\n'
@@ -25,7 +26,8 @@ _SET_1_751 = (b'[1]\r\n'
 
 
 def _harness(tmp_path):
-    h = build(build_settings_compare_handler, tmp_path)
+    h = build(build_settings_compare_handler, tmp_path,
+              decisions=DecisionStore(tmp_path / "decisions.json"))
     info = fake_rdb(
         tmp_path,
         {"QPC1_TR1": {"SET_S1.TXT": _S1_411L},
@@ -75,7 +77,7 @@ def test_state_lists_the_projects_rdbs_with_their_relays(tmp_path):
 def test_state_is_empty_for_a_visitor_with_no_files(tmp_path):
     h, _, _ = _harness(tmp_path)
     other, _ = h.sessions.resolve(None)
-    assert h.get("/state", session=other).json() == {"rdbs": []}
+    assert h.get("/state", session=other).json() == {"rdbs": [], "stations": []}
 
 
 def test_listing_registers_the_rdb_so_groups_needs_no_select_step(tmp_path):
@@ -199,7 +201,8 @@ def _logic_2440(rst01: str, set02: str) -> bytes:
 
 
 def _harness_24xx(tmp_path):
-    h = build(build_settings_compare_handler, tmp_path)
+    h = build(build_settings_compare_handler, tmp_path,
+              decisions=DecisionStore(tmp_path / "decisions.json"))
     keys = {}
     for fname, sha, names, logic in (
         ("TR01.rdb", "a" * 64, ("SEL-2440", "SEL 2414"),

@@ -34,6 +34,7 @@ from pacct.paths import STATIC_DIR
 from pacct.web.files import handler as files_handler
 from pacct.web.files.handler import build_files_handler
 from pacct.web.settings_compare import build_settings_compare_handler
+from pacct.web.settings_compare.decisions import DecisionStore
 from pacct.web.settings_compare.handler import SOURCE_KINDS
 from tests.web_harness import build, fake_rdb
 
@@ -223,7 +224,8 @@ class TestFilesRoute:
 # -- the Comparador de Ajustes -----------------------------------------------
 
 def _compare_harness(tmp_path, rdb_ulcl: str = "52AA1 OR 52AB1"):
-    h = build(build_settings_compare_handler, tmp_path)
+    h = build(build_settings_compare_handler, tmp_path,
+              decisions=DecisionStore(tmp_path / "decisions.json"))
     g = _grx_entry(tmp_path)
     with h.session.lock:
         h.library().add(g)
