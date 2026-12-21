@@ -757,9 +757,6 @@
 
   function renderDiffContent() {
     const out = $('diff-content');
-    // Quem decide uma linha la' embaixo nao pode ser jogado de volta ao topo.
-    const before = out.querySelector('.diff-wrap');
-    const at = before ? { top: before.scrollTop, left: before.scrollLeft } : null;
     out.innerHTML = '';
     const grp = S.diff.groups.find(g => g.key === S.activeTab);
     if (!grp) { out.innerHTML = '<div class="empty-state">Sem dados.</div>'; return; }
@@ -854,7 +851,6 @@
     attachColumnReorder(wrap);
     freezeColumns(wrap);
     fitDiffHeight();
-    if (at) { wrap.scrollTop = at.top; wrap.scrollLeft = at.left; }
   }
 
   // ----- aprovar / rejeitar -----------------------------------------------------
@@ -866,27 +862,39 @@
     const decision = btn.getAttribute('aria-pressed') === 'true' ? null : btn.dataset.decision;
     deciding = true;
     btn.disabled = true;
+    const diff = S.diff;
+    const wrap = $('diff-content').querySelector('.diff-wrap');
     const resp = await postJson('/decision', {
-      station: S.diff.station || '', relays: S.diffRefs,
+      station: diff.station || '', relays: S.diffRefs,
       group: btn.dataset.group, variable: btn.dataset.variable, field: btn.dataset.field,
       decision,
     });
     deciding = false;
+    // Outro diff tomou o lugar enquanto a resposta vinha: ela e' do antigo.
+    if (S.diff !== diff) {
+      setStatus(resp.ok ? 'A decisão foi gravada, mas o diff mudou. Compare de novo para vê-la.' : resp.error,
+        resp.ok ? '' : 'err');
+      return;
+    }
     if (!resp.ok || !resp.data.variable) {
       btn.disabled = false;
       setStatus(resp.error, 'err');
       return;
     }
-    const grp = S.diff.groups.find((g) => g.key === btn.dataset.group);
+    const grp = diff.groups.find((g) => g.key === btn.dataset.group);
     for (const sec of (grp && grp.sections) || []) {
       const i = sec.variables.findIndex((v) => v.name === resp.data.variable.name);
       if (i >= 0) { sec.variables[i] = resp.data.variable; break; }
     }
     setStatus('');
+    // So' aqui a tabela volta onde estava: trocar de grupo abre no topo.
+    const at = { top: wrap.scrollTop, left: wrap.scrollLeft };
     const tabs = $('tabs');
     const tabsTop = tabs.scrollTop;
     renderTabs(); renderVerdictFilters(); renderDiffContent();
     tabs.scrollTop = tabsTop;
+    const now = $('diff-content').querySelector('.diff-wrap');
+    if (now) { now.scrollTop = at.top; now.scrollLeft = at.left; }
   });
 
   // As tres primeiras colunas ficam congeladas a esquerda; como a largura da
